@@ -1,4 +1,6 @@
 # NANITY PLE harness (NONE)
+FORK of the original repo:https://github.com/NANITY-project/NONE.git
+This one includes a register validator,Word and IFC writer,etc.
 
 An entry for the PLE competition (github.com/google-research/ple): a WebSocket harness that drives one model through
 each task. Nothing in it names a task, a discipline or a file. Everything comes from the task text and the project
