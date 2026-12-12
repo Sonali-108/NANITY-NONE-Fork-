@@ -1,6 +1,6 @@
 # NANITY PLE harness (NONE)
-FORK of the original repo:https://github.com/NANITY-project/NONE.git
-This one includes a register validator,Word and IFC writer,etc.
+Fork of [NANITY-project/NONE](https://github.com/NANITY-project/NONE), which is discontinued. This fork adds a register
+validator, Word and IFC writers and more.
 
 An entry for the PLE competition (github.com/google-research/ple): a WebSocket harness that drives one model through
 each task. Nothing in it names a task, a discipline or a file. Everything comes from the task text and the project
@@ -68,7 +68,7 @@ One-time setup (Arch: use `sudo pacman -Syu --needed docker docker-buildx docker
 ```fish
 mkdir -p ~/ple-run
 git clone https://github.com/google-research/ple.git ~/ple-run/ple
-git clone https://github.com/NANITY-project/NONE.git ~/ple-run/NONE
+git clone https://github.com/Sonali-108/NANITY-NONE-Fork-.git ~/ple-run/NONE
 ln -sfn ~/ple-run/NONE ~/ple-run/my-harness
 uv tool install harbor==0.20.0 --with websockets
 fish_add_path -U ~/.local/bin
@@ -134,6 +134,13 @@ python scripts/presubmit.py        # fails on DEBUG_* variables, model_base_url,
 Set `model_api` back to `google-cloud/<id>`, remove the `DEBUG_*` lines, check that git authorship contains no personal
 address you do not want public, and commit.
 
+## Transcript logging (debugging only)
+
+`python add_log.py`, run from the repo root, appends a logger to `ple_harness/llm.py` and `ple_harness/tools.py`. It writes
+model replies and tool calls to the file named by `PLE_TRANSCRIPT` (default `/content/transcript.jsonl`, a Colab path),
+so set that variable anywhere else. It edits source files: undo with `git checkout ple_harness/llm.py ple_harness/tools.py`
+and do not commit the result. `scripts/presubmit.py` does not catch it.
+
 ## Files
 
 | File | Role |
@@ -151,6 +158,8 @@ address you do not want public, and commit.
 | `ple_harness/register_audit.py` | checks the citations in a requirement register against the task's real files |
 | `ple_harness/engines/library/` | the offline formula library, one module per field |
 | `CALCULATORS.md`, `scripts/catalog.py` | generated list of every calculator |
+| `check_submission.py` | fails a submission that ships empty work |
+| `add_log.py` | debug-only transcript logging |
 | `PLE_HARNESS_PLAN.md` | design notes |
 
 ## Engines (`ple_harness/engines/`)
@@ -158,8 +167,11 @@ address you do not want public, and commit.
 Two deterministic engines the model calls instead of doing arithmetic itself. Standard library only (`pint` is used for
 unit conversion when present, with a built-in fallback table).
 
+There are 237 calculators and 36 method cards, listed in [CALCULATORS.md](CALCULATORS.md). Every calculator has a worked
+example, and a test fails if one is missing.
+
 - **Engine 1, engineering**: calculators across `general`, `structural`, `civil`, `electrical`, `mechanical`, `robotics` and `controls`
-  (machine design, trusses, continuous beams and critical path included). Each
+  (machine design, trusses, continuous beams, sheet pile embedment and critical path included). Each
   has a formula, inputs with units, a source, a "use when" and caveats, and returns the value, a step trace and warnings.
   Its **method cards** say which calculators to use, and in what order, for a situation.
 - **Engine 2, CAD**: signed dimension deviation, box and pipe/duct clearance, clash matrix, tolerance stacks, polygon
@@ -168,8 +180,8 @@ unit conversion when present, with a built-in fallback table).
   edition of any standard are stored. They are inputs taken from the task's own documents.
 - **Model-facing:** `engine_search(query)` and `engine_call(name, args_json)`. **Verifier-facing:** verifier scripts can
   `from ple_harness.engines import value, output, require` to recompute a number independently.
-- **Adding a calculator:** write a function with the `@calc(...)` decorator in the right discipline file, add a test with a
-  worked or textbook value, and list it in a card's `uses` if it belongs to a procedure. A test fails if a card names a
+- **Adding a calculator:** write a function with the `@calc(...)` decorator in the right discipline file, add a worked
+  example and a test with a worked or textbook value, and list it in a card's `uses` if it belongs to a procedure. A test fails if a card names a
   calculator that does not exist.
   New single formulas go in `engines/library/` with `formula(...)`, which registers the example too; then run
   `python scripts/catalog.py`.
@@ -177,31 +189,23 @@ unit conversion when present, with a built-in fallback table).
 ## Tests
 
 ```
-pip install -r requirements-dev.txt pint && pytest
+pip install -r requirements.txt -r requirements-dev.txt
+pytest
 ```
 
-About 200 tests: verification layer, model client against fake servers, remote layer, `serve.py` over a real WebSocket
-against a fake evaluator, the engines, and regression tests for each bug found in the first dev run (`tests/test_bugfixes.py`).
-`test_core.py::test_units_and_magnitudes` needs `pint`, which `requirements-dev.txt` does not list yet.
+502 tests pass and 1 is skipped when `ezdxf` is not installed (last run 11 December 2026). They cover the verification
+layer, the model client against fake servers, the remote layer, `serve.py` over a real WebSocket against a fake evaluator,
+the engines, and regressions from the first dev run (`tests/test_bugfixes.py`). None of them calls a real model.
 
 ## Status and limits
 
-- First real-kit dev run (wind-diaphragm-shear, `gemini-3.1-flash-lite`, before the bug-fix patch): score 0.022. The package
-  parsed and the register had no wrong rows, but most families failed or were not registered. The fixes since then have not
-  yet been re-run in the kit.
+- Last recorded real-kit dev run (wind-diaphragm-shear, `gemini-3.1-flash-lite`, before the bug-fix patch): score 0.022. The
+  package parsed and the register had no wrong rows, but most families failed or were not registered. No kit run since the
+  fixes is recorded here.
 - Not yet addressed: reading IFC and point-cloud files properly (a model guessed the building size from raw coordinates),
-  turning verified quotes into the competition's constraint register, and calculators for the diaphragm and wind methods
-  some tasks require.
+  and turning verified quotes into the competition's constraint register. Wind and diaphragm calculators now exist, but
+  whether they cover the methods each task requires is unchecked.
 - Non-streaming model calls (timeout 30 minutes, matching the egress proxy's idle limit).
 - Deliverables must be files of at most 10 MB.
 - One model per entry: the key only works for the declared model.
 - Every feature still needs an ablation (`PLE_MODE`, `PLE_ENGINES`) before it is trusted.
-
-Licence: MIT (`taskbridge.py`: Apache-2.0). The assumption status rules reimplement ideas from Project-Infinite (AGPLv3); no
-code was copied.
-
-## Pre-submit sanity check
-
-`python check_submission.py <submission.zip | folder | file.xlsx>` fails (exit 1) on any worksheet with fewer than 2 populated
-rows, any empty file and any empty zip member. It has its own reader and never touches grader code. The same sheet rule runs
-inside the harness as a minor (non-blocking) Critic warning, because some tasks legitimately want a one-row sheet.
