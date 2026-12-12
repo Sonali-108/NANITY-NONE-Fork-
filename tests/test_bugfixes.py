@@ -153,7 +153,8 @@ def _scenario(tmp_path, monkeypatch, repair, rounds):
             "deliverables": [str(report)], "steps": ["Read the brief and write the report."]}
     client = ScriptedClient(
         plan=[R(json.dumps(plan))],
-        engine=[R(tables([length_row(2.5, **src), depth(4.0, **src)], [length_row(2.5, basis="hand"), depth(4.0, basis="hand")]))],
+        engine=[R(tables([length_row(2.5, **src), depth(4.0, **src)],
+                         [length_row(2.5, basis="beam_formulas"), depth(4.0, basis="beam_formulas")]))],   # calculator-backed: not "unverified"
         checklist=[R(json.dumps({"items": [{"id": "C1", "text": "length is 2.5 m", "hard": True, "verifier": VERIFIER,
                                             "quantities": ["beam length"]}]}))],
         raw=[R(calls=[("write_file", {"path": str(report), "content": "length=1.0 depth=1.0"})]),
