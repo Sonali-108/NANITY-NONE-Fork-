@@ -319,3 +319,16 @@ def test_a_real_unit_conflict_and_a_label_with_a_different_number_are_still_diff
     assert compare_tables([], [R("q", 4.0, "ft")], [], [R("q", 4.0, "psf")]).diffs          # two real, incompatible units
     assert compare_tables([], [R("q", 3940.0, "ft NAVD88")], [], [R("q", 4100.0, "ft NAVD 88")]).diffs
     assert compare_tables([], [R("q", 5.0, "files")], [], [R("q", 6.0, "count")]).diffs
+
+
+def test_the_repair_call_has_the_calculators_and_the_raw_division_does_not():
+    from ple_harness.engines.tools import ENGINE_TOOL_NAMES
+    from ple_harness.instructions import REPAIR_SYSTEM
+    from ple_harness.remote import RemoteToolbox
+
+    from types import SimpleNamespace
+    remote = SimpleNamespace(has_mcp=False)
+    names = lambda tb: {s["name"] for s in tb.specs()}
+    assert ENGINE_TOOL_NAMES <= names(RemoteToolbox(remote, None))
+    assert not (ENGINE_TOOL_NAMES & names(RemoteToolbox(remote, None, engines=False)))
+    assert "engine_call" in REPAIR_SYSTEM and "You have no calculators" not in REPAIR_SYSTEM
