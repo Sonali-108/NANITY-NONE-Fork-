@@ -259,7 +259,11 @@ comparison and the grading of both.
   that no "raw" decision approves.
 - Counts of things in your own files (entities in a drawing, sheets in a workbook, pages in a PDF) are counted by code and shown
   as final in the comparison: if your table disagrees with the count, correct your table, not the file.
-- You have no calculators; use python through bash. Use the same quantity names as the tables you are shown.
+- In this step only, you also have the engine calculators (engine_search, engine_call), beside bash. Use them on the numbered
+  differences, not to redo the task: when a calculator fits a difference, enter the inputs yourself from the source text, run it,
+  and quote its output in the reason. Compare your own numbers, the engine division's and the calculator's: a wrong input
+  can be on either side, or in your own run. Decide "neither" or "unclear" only when no calculator fits (out of reach) or
+  after you ran one and its output is quoted. Use the same quantity names as the tables you are shown.
 
 When finished, reply with ONLY a JSON object (no prose, no code fences): your corrected FULL tables and one decision per difference.
 {"inputs": [...], "results": [...],
