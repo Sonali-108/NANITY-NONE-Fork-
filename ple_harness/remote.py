@@ -19,7 +19,7 @@ from typing import Any
 
 from .engines.tools import ENGINE_TOOL_NAMES, EngineTools
 from .params import ParamStore
-from .tools import arg_error
+from .tools import arg_error, guard_binary, read_as_text
 
 REMOTE_PARAMS = "/tmp/ple_params.json"
 MAX_RESULT_CHARS = 20_000
@@ -27,6 +27,7 @@ SMALL_FILE = 256 * 1024
 
 
 def clip(text: str, limit: int = MAX_RESULT_CHARS) -> str:
+    text = guard_binary(text)      # binary bytes shown as text are never sent to the model
     if len(text) <= limit:
         return text
     half = limit // 2
@@ -164,7 +165,8 @@ BASE_SPECS = [
           "Returns the exit code and combined output.",
           {"command": {"type": "string"}, "timeout_sec": {"type": "integer", "description": "default 120, max 600"}},
           ["command"]),
-    _spec("read_file", "Read a text file from the task container (optionally a 1-based inclusive line range).",
+    _spec("read_file", "Read a file from the task container (optionally a 1-based inclusive line range). Text files as they are; "
+          "PDF, xlsx, docx and pptx files come back as extracted text.",
           {"path": {"type": "string"}, "start": {"type": "integer"}, "end": {"type": "integer"}}, ["path"]),
     _spec("write_file", "Create or overwrite a file in the task container; parent folders are created.",
           {"path": {"type": "string"}, "content": {"type": "string"}}, ["path", "content"]),
@@ -275,7 +277,7 @@ class RemoteToolbox:
         timeout = max(1, min(int(timeout_sec or 120), 600))
         code, out, timed_out = self.remote.exec(f"export PLE_PARAMS={REMOTE_PARAMS}; {command}", timeout)
         tail = self._pull_params() if "params" in command else ""
-        return clip(f"exit code {code}{' (timed out)' if timed_out else ''}\n{out}") + tail
+        return clip(f"exit code {code}{' (timed out)' if timed_out else ''}\n{guard_binary(out)}") + tail
 
     def _read(self, path: str, start: int | None = None, end: int | None = None) -> str:
         try:
@@ -287,13 +289,7 @@ class RemoteToolbox:
             if not near:
                 raise
             return f"ERROR: {type(e).__name__}: {e}\nNo such file. Files with a similar name: " + ", ".join(near)
-        try:
-            text = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            return f"[binary file, {len(raw)} bytes]"
-        if start or end:
-            text = "\n".join(text.splitlines()[max((start or 1) - 1, 0):end])
-        return clip(text)
+        return clip(read_as_text(raw, path, start, end))
 
     def _write(self, path: str, content: str) -> str:
         size = self.remote.write(path, content)

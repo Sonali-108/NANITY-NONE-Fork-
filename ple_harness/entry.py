@@ -25,13 +25,14 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .compare import Comparison, compare_tables
+from .compare import RTOL_RESULTS, Comparison, compare_tables
 from .config import Config
 from .critic import Critic, excerpt_around
 from .division import (DivisionResult, Repair, Tally, budgeted, complete_decisions, repair_message, run_checklist,
                        run_division, run_repair)
 from .failures import render as render_failures
 from .failures import retrieve
+from .guard import build_approval, guard_files, guard_rows, settle_file_facts
 from .grade import SideGrade, empty_root, grade_side, mark_unsupported, unverified_quantities, write_verifiers
 from .instructions import ENGINE_STEP_SYSTEM, RAW_STEP_SYSTEM, _ENGINES_ON
 from .llm import LLMClient, LLMError
@@ -339,6 +340,7 @@ class Outcome:
     open_issues: list[str] = field(default_factory=list)
     unverified: list[str] = field(default_factory=list)
     repair_error: str = ""
+    guarded: list[str] = field(default_factory=list)       # edits the repair guard put back
 
 
 def compose_final(summary: str, deliverables: list[str], o: Outcome) -> str:
@@ -381,6 +383,12 @@ def compose_final(summary: str, deliverables: list[str], o: Outcome) -> str:
             else:
                 notes.append(f"Cross-check found {n} differences and they were NOT repaired"
                              + (f" ({o.repair_error})" if o.repair_error else "") + ".")
+    if o.comparison is not None and o.comparison.settled:
+        notes.append(f"{len(o.comparison.settled)} differences were settled by code from the files themselves: "
+                     + " | ".join(t[:160] for t in o.comparison.settled[:4]))
+    if o.guarded:
+        notes.append(f"The repair guard put back {len(o.guarded)} edits that no verdict approved: "
+                     + " | ".join(t[:120] for t in o.guarded[:4]) + (f" and {len(o.guarded) - 4} more" if len(o.guarded) > 4 else ""))
     if o.open_issues:
         notes.append("Open findings from the harness's own checks: " + "; ".join(o.open_issues[:8]))
     if o.unverified:
@@ -486,6 +494,7 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
         usable_engine = out.engine is not None and out.engine.usable
         if usable_engine:
             out.comparison = compare_tables(out.engine.inputs, out.engine.results, out.raw.inputs, out.raw.results)
+            settle_file_facts(out.comparison, root, rels)
             log_input_mismatches(out.comparison, state, log)
         raw_grade = grade_side("raw", items=items, scripts=scripts, inputs=out.raw.inputs, results=out.raw.results,
                                root=root, state=state, timeout=cfg.verifier_timeout, read_source=remote.read, critic=critic)
@@ -559,6 +568,17 @@ def _repair(remote, client, tools, cfg, instruction, brief, deliverables, files,
                + "\nunjudged:\n" + "\n".join(out.unjudged))
     # the repaired answer is judged by the same code, verifiers included; if it is worse, the earlier files come back
     rin, rres = rep.inputs or out.raw.inputs, rep.results or out.raw.results
+    # RAW may only change what a verdict approves: numbers that no "raw" verdict covers go back to what they were
+    ap = build_approval(decisions, out.raw.inputs + out.raw.results, rin + rres, raw_grade.blocking())
+    rtol = cmp.rtol_results if cmp is not None else RTOL_RESULTS
+    undone = guard_files(root, rels, state / f"pre_repair{round_no}", ap, rtol)
+    if undone.reverted:
+        mirror.push(files)
+    rin, m_in = guard_rows(out.raw.inputs, rin, ap, rtol)
+    rres, m_res = guard_rows(out.raw.results, rres, ap, rtol)
+    out.guarded += undone.messages + m_in + m_res
+    if undone.messages or m_in or m_res:
+        log(f"repair guard: {len(undone.messages) + len(m_in) + len(m_res)} edits put back"[:300])
     after = grade_side("raw", items=items, scripts=scripts, inputs=rin, results=rres, root=root, state=state,
                        timeout=cfg.verifier_timeout, read_source=remote.read,
                        critic=Critic(root, instruction, rels, inputs=input_names, extra=extra))
@@ -570,5 +590,6 @@ def _repair(remote, client, tools, cfg, instruction, brief, deliverables, files,
     out.raw.inputs, out.raw.results = rin, rres
     if eng is not None:
         out.after = compare_tables(eng.inputs, eng.results, out.raw.inputs, out.raw.results)
+        settle_file_facts(out.after, root, rels)
     mark_unsupported(after, out.raw.results, eng.results if eng else [], out.after)
     return after

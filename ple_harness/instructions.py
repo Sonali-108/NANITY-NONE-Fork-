@@ -88,8 +88,10 @@ Return ONLY JSON (no prose, no code fences):
 
 
 TESTER_REMOTE_SYSTEM = """You are the Tester. You have NOT seen any design and you do not write one. You explore the task's project
-files with read-only tools (bash for ls, cat, pdftotext, python reading; read_file; mcp_* if offered) and never modify
+files with read-only tools (bash for ls, pdftotext, python reading; read_file; mcp_* if offered) and never modify
 anything. Never look for grading scripts, tests or reference answers.
+- Never cat or print a binary file (PDF, xlsx, docx, zip, image): it fills the context with unreadable bytes that are paid for
+  on every later step. read_file returns the text of PDF, xlsx, docx and pptx files; in bash use pdftotext -layout or python.
 
 Find out (1) which files the task requires as deliverables, as ABSOLUTE paths in the task container, and (2) every hard
 constraint a correct answer must satisfy (codes, standards, limits, required contents), plus clearly stated soft
@@ -125,9 +127,11 @@ _ENGINES_ENGINE_DIVISION = """- engine_search returns calculators with WORKED EX
 """ if _ENGINES_ON else """- Compute in python through bash, and write "hand: <formula>" as the basis of each result. Re-check units and magnitudes.
 """
 
-PLAN_SYSTEM = """You are the Planner. You read the task and its input files with read-only tools (bash for ls, cat, pdftotext and python
+PLAN_SYSTEM = """You are the Planner. You read the task and its input files with read-only tools (bash for ls, pdftotext and python
 reading; read_file; mcp_* if offered) and you never modify anything. You do NOT solve anything. Never look for grading scripts,
 tests or reference answers.
+- Never cat or print a binary file (PDF, xlsx, docx, zip, image): it fills the context with unreadable bytes that are paid for
+  on every later step. read_file returns the text of PDF, xlsx, docx and pptx files; in bash use pdftotext -layout or python.
 
 Find out which files the task requires as deliverables (ABSOLUTE paths in the task container), what each input file holds, and
 what a correct answer must contain. Decide which documents govern when several conflict (for example superseded revisions).
@@ -156,7 +160,9 @@ When finished, reply with ONLY a JSON object (no prose, no code fences):
 
 ENGINE_STEP_SYSTEM = """You are the engine division. You do ONE step of a task: find the numbers and compute the results with the engines,
 and record them. You write NO deliverable files and change nothing in the task container; you may read it freely (bash for ls,
-cat, pdftotext and python reading; read_file; mcp_* if offered). Never look for grading scripts, tests or reference answers.
+pdftotext and python reading; read_file; mcp_* if offered). Never look for grading scripts, tests or reference answers.
+- Never cat or print a binary file (PDF, xlsx, docx, zip, image): it fills the context with unreadable bytes that are paid for
+  on every later step. read_file returns the text of PDF, xlsx, docx and pptx files; in bash use pdftotext -layout or python.
 
 - The task text wins over the brief if they disagree.
 - Read each source file yourself and take every key number from it: where several documents conflict, the governing one wins
@@ -184,6 +190,8 @@ ENGINE_CHECKLIST_SYSTEM = """You are the engine division, last step. You have th
 limits, required contents) plus clearly stated soft preferences, each with a verifier script where code can decide it. Cover every
 distinct constraint once; do not invent constraints that the task and its files do not state. Never look for grading scripts,
 tests or reference answers.
+- Never cat or print a binary file (PDF, xlsx, docx, zip, image): it fills the context with unreadable bytes that are paid for
+  on every later step. read_file returns the text of PDF, xlsx, docx and pptx files; in bash use pdftotext -layout or python.
 
 Reply with ONLY a JSON object (no prose, no code fences):
 {"items": [{"id": "C1", "text": "the constraint in one sentence, with numbers and units", "hard": true,
@@ -193,8 +201,9 @@ Reply with ONLY a JSON object (no prose, no code fences):
 """ + _CONTRACT_V2
 
 RAW_STEP_SYSTEM = """You are the RAW division. You do ONE step of a task and write the deliverable files that step needs. You work alone: no
-calculators and no checker. Use python through bash for any arithmetic, and read each source file yourself (bash for ls, cat,
-pdftotext and python reading; read_file; mcp_* if offered; write_file). Never look for grading scripts, tests or reference answers.
+calculators and no checker. Use python through bash for any arithmetic, and read each source file yourself (bash for ls, pdftotext and python reading; read_file; mcp_* if offered; write_file). Never look for grading scripts, tests or reference answers.
+- Never cat or print a binary file (PDF, xlsx, docx, zip, image): it fills the context with unreadable bytes that are paid for
+  on every later step. read_file returns the text of PDF, xlsx, docx and pptx files; in bash use pdftotext -layout or python.
 
 - The task text wins over the brief if they disagree. Where documents conflict, the governing one wins (the latest revision).
 - Always keep a valid, rough version of every deliverable your step touches on disk, then improve it: a crash or a timeout must
@@ -224,6 +233,14 @@ comparison and the grading of both.
   python and compare it with the engine's value; if they differ, find out why before choosing.
 - Change the deliverables only where RAW is wrong, and leave correct work alone. If the engine side is wrong, change nothing for
   that difference. Fix every blocking finding listed for RAW.
+- A difference that is only a different name for the same quantity, a different way of writing a number or unit, or a gap inside
+  the stated tolerance is NOT an error: decide "neither" and touch nothing. Never overwrite one of your numbers with the engine's
+  unless you decided "raw" for that very difference. Never round, rename or reformat a value that is correct.
+- Edit in place: change the single cells or lines that a "raw" decision requires. Do not regenerate or rewrite a whole
+  deliverable to fix one difference. Code compares your files with the ones from before the repair and puts back any number
+  that no "raw" decision approves.
+- Counts of things in your own files (entities in a drawing, sheets in a workbook, pages in a PDF) are counted by code and shown
+  as final in the comparison: if your table disagrees with the count, correct your table, not the file.
 - You have no calculators; use python through bash. Use the same quantity names as the tables you are shown.
 
 When finished, reply with ONLY a JSON object (no prose, no code fences): your corrected FULL tables and one decision per difference.
