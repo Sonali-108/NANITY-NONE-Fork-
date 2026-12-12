@@ -306,3 +306,16 @@ def test_table_values_and_common_numbers_do_not_make_false_headings():
     assert value_under_clause(doc, "Section 9.8", "185.2") is None                  # "0.50 ..." is not a heading
     many = ("1 A\nten 10.0 here\n\n2 B\nten 10.0 here\n\n3 C\nten 10.0 here\n\n4 D\nnothing\n" + "padding text. " * 30 + "\n")
     assert value_under_clause(many, "Section 4", "10.0") is None                    # printed under three clauses: common number
+
+
+# ------------------------------------------------------------------ unit labels are not units
+def test_labels_in_the_unit_column_do_not_make_a_difference():
+    for eu, ru in (("count", "dimensionless"), ("files", "count"), ("ft NAVD88", "ft NAVD 88"), ("-", "files"), ("count", "")):
+        c = compare_tables([], [R("q", 4.0, eu)], [], [R("q", 4.0, ru)])
+        assert not c.diffs and c.matched == 1, (eu, ru, c.diffs)
+
+
+def test_a_real_unit_conflict_and_a_label_with_a_different_number_are_still_differences():
+    assert compare_tables([], [R("q", 4.0, "ft")], [], [R("q", 4.0, "psf")]).diffs          # two real, incompatible units
+    assert compare_tables([], [R("q", 3940.0, "ft NAVD88")], [], [R("q", 4100.0, "ft NAVD 88")]).diffs
+    assert compare_tables([], [R("q", 5.0, "files")], [], [R("q", 6.0, "count")]).diffs
