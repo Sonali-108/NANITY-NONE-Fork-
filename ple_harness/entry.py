@@ -440,6 +440,7 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
     plan_tools = RemoteToolbox(remote, None, read_only=True, engines=False)   # the planner only reads
     engine_tools = RemoteToolbox(remote, None, read_only=True)                # engines on, nothing written
     raw_tools = RemoteToolbox(remote, None, engines=False)                    # writes files, has no calculators
+    repair_tools = RemoteToolbox(remote, None)                                # the one repair call: writes files AND has the calculators
     env_note = f"ENVIRONMENT\nbash starts in {remote.workdir}."
     modules = probe_modules(remote)
     if modules:
@@ -545,7 +546,7 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
                     out.repair_error = "not enough time left" if out.raw.stop == "done" else f"RAW stopped early ({out.raw.stop})"
                 break
             prev_open = n_open
-            new_grade = _repair(remote, client, raw_tools, cfg, instruction, brief, deliverables, files, rels, mirror,
+            new_grade = _repair(remote, client, repair_tools, cfg, instruction, brief, deliverables, files, rels, mirror,
                                 root, state, out, items, scripts, raw_grade, engine_grade, tally, trace, log, usable_left,
                                 cmp=cur_cmp, round_no=rnd, input_names=input_names, extra=register_extra)
             if new_grade is None:
