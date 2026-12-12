@@ -216,3 +216,113 @@ def test_writer_prompts_carry_the_one_sheet_at_a_time_rule():
     from ple_harness import instructions as ins
     for text in (ins.WRITER_SYSTEM, ins.RAW_STEP_SYSTEM):
         assert "ONE sheet at a time" in text and "Never overwrite a deliverable that already holds data" in text
+
+
+# ------------------------------------------------------------------ Word documents and IFC text files
+def _well_formed(path):
+    import xml.dom.minidom
+    with zipfile.ZipFile(path) as z:
+        for n in z.namelist():
+            if n.endswith((".xml", ".rels")):
+                xml.dom.minidom.parseString(z.read(n))
+
+
+def _template(path):
+    body = ('<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Materials Acceptance Record</w:t></w:r></w:p>'
+            '<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Project: </w:t></w:r><w:r><w:t>{{PRO</w:t></w:r><w:r><w:t>JECT}}</w:t></w:r></w:p>'
+            '<w:p><w:r><w:t>Date: [DATE]</w:t></w:r></w:p>'
+            '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid>'
+            '<w:tr><w:tc><w:p><w:r><w:t>Test</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Result</w:t></w:r></w:p></w:tc></w:tr>'
+            '<w:tr><w:tc><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>y</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
+            '<w:p><w:r><w:t>Reviewer block</w:t></w:r></w:p>')
+    doc = (f'<?xml version="1.0" encoding="UTF-8"?><w:document {h._W_NS}><w:body>{body}'
+           '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>')
+    styles = f'<?xml version="1.0"?><w:styles {h._W_NS}><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style></w:styles>'
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("[Content_Types].xml", "<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'/>")
+        z.writestr("word/document.xml", doc)
+        z.writestr("word/styles.xml", styles)
+        z.writestr("word/header1.xml", f'<w:hdr {h._W_NS}><w:p><w:r><w:t>Record [DATE]</w:t></w:r></w:p></w:hdr>')
+
+
+def test_write_docx_reads_back_and_is_well_formed(tmp_path):
+    f = tmp_path / "new.docx"
+    h.write_docx(str(f), [("title", "Determination"), ("h1", "Basis"), ("p", "Fill & slab <A>"), ("bullets", ["one", "two"]),
+                          ("table", {"columns": ["Test", "RC %"], "rows": [["T1", 94.9], ["T2", 99.0]]}),
+                          {"type": "b", "text": "Not accepted"}])
+    _well_formed(f)
+    blocks = h.docx_text(str(f))
+    texts = [b.get("text") for b in blocks if b["kind"] == "p"]
+    assert "Fill & slab <A>" in texts and "\u2022 one" in texts and "Not accepted" in texts
+    assert [b for b in blocks if b["kind"] == "table"][0]["rows"] == [["Test", "RC %"], ["T1", "94.9"], ["T2", "99.0"]]
+    assert next(b for b in blocks if b.get("text") == "Basis")["style"] == "Heading1"
+
+
+def test_docx_fill_replaces_split_placeholders_in_body_and_header_and_reports_misses(tmp_path):
+    t, o = tmp_path / "t.docx", tmp_path / "o.docx"
+    _template(t)
+    r = h.docx_fill(str(t), str(o), {"{{PROJECT}}": "Birchwood Village", "[DATE]": "2026-07-10", "{{NOPE}}": "x"})
+    assert r["missing"] == ["{{NOPE}}"] and r["replaced"] == {"{{PROJECT}}": 1, "[DATE]": 2}
+    _well_formed(o)
+    texts = [b.get("text") for b in h.docx_text(str(o)) if b["kind"] == "p"]
+    assert "Project: Birchwood Village" in texts and "Date: 2026-07-10" in texts
+    assert "Record 2026-07-10" in h._para_text(zipfile.ZipFile(o).read("word/header1.xml").decode())
+    bold = zipfile.ZipFile(o).read("word/document.xml").decode()
+    assert "<w:b/></w:rPr><w:t xml:space=\"preserve\">Project: Birchwood Village" in bold      # first run's formatting kept
+
+
+def test_docx_append_set_paragraph_and_fill_table_keep_the_template(tmp_path):
+    t, a, b, c = tmp_path / "t.docx", tmp_path / "a.docx", tmp_path / "b.docx", tmp_path / "c.docx"
+    _template(t)
+    h.docx_append(str(t), str(a), [("h1", "Determination"), ("p", "Not accepted.")])
+    texts = [x.get("text") for x in h.docx_text(str(a)) if x["kind"] == "p"]
+    assert texts[-2:] == ["Determination", "Not accepted."] and texts[0] == "Materials Acceptance Record"
+    assert "<w:sectPr>" in zipfile.ZipFile(a).read("word/document.xml").decode().rsplit("Not accepted.", 1)[1]
+    h.docx_append(str(t), str(b), [("p", "inserted")], after=0)
+    assert [x.get("text") for x in h.docx_text(str(b)) if x["kind"] == "p"][1] == "inserted"
+    h.docx_set_paragraph(str(t), str(c), 3 if False else 4, "Reviewer: J. Smith, P.E.")
+    assert h.docx_text(str(c))[4]["text"] == "Reviewer: J. Smith, P.E."
+    d = tmp_path / "d.docx"
+    h.docx_fill_table(str(t), str(d), 0, [["T1", "94.9 %"], ["T2", "99.0 %"], ["T3", "97.4 %"]])
+    _well_formed(d)
+    rows = [x for x in h.docx_text(str(d)) if x["kind"] == "table"][0]["rows"]
+    assert rows == [["Test", "Result"], ["T1", "94.9 %"], ["T2", "99.0 %"], ["T3", "97.4 %"]]
+    with pytest.raises(ValueError, match="not a paragraph"):
+        h.docx_set_paragraph(str(t), str(c), 3, "x")
+
+
+def test_write_ifc_round_trips_geometry_property_sets_and_payload(tmp_path):
+    f = tmp_path / "model.ifc"
+    payload = {"roads": [[[0, 0], [10, 0]]], "note": "a ); b 'quoted'"}
+    h.write_ifc(str(f), "Campus", {"name": "Parcel", "footprint": [[0, 0], [100, 0], [100, 80], [0, 80]],
+                                   "psets": {"DCD_Networks": {"payload": payload, "version": 2}}},
+                [{"name": "Hall 1", "footprint": [[10, 10], [50, 10], [50, 40], [10, 40]], "height": 12.0,
+                  "psets": {"DCD_Identity": {"role": "DATA_HALL", "phase": 1, "mw": 4.5, "redundant": True}}},
+                 {"name": "Hall 2", "footprint": [[60, 10], [90, 10], [90, 40], [60, 40]], "height": 9, "elevation": 1.5}],
+                elements=[{"name": "Berm", "footprint": [[0, 70], [100, 70], [100, 75], [0, 75]], "height": 4.0}])
+    info = h.ifc_inspect(str(f))
+    assert info["schema"] == "IFC4" and info["dangling_refs"] == [] and info["project"] == "Campus"
+    assert [b["name"] for b in info["buildings"]] == ["Hall 1", "Hall 2"]
+    b1 = info["buildings"][0]
+    assert b1["solid"]["height"] == 12.0 and b1["solid"]["footprint"][:4] == [[10, 10], [50, 10], [50, 40], [10, 40]]
+    assert b1["psets"]["DCD_Identity"] == {"role": "DATA_HALL", "phase": 1, "mw": 4.5, "redundant": True}
+    assert info["buildings"][1]["solid"]["z0"] == 1.5
+    import json
+    assert json.loads(info["site"]["psets"]["DCD_Networks"]["payload"]) == payload
+    assert info["elements"][0]["name"] == "Berm" and info["elements"][0]["solid"]["height"] == 4.0
+    text = f.read_text()
+    assert text.startswith("ISO-10303-21;") and "FILE_SCHEMA(('IFC4'));" in text and text.rstrip().endswith("END-ISO-10303-21;")
+
+
+def test_write_ifc_guids_and_strings_are_valid_step(tmp_path):
+    g = h._ifc_guid("x")
+    assert len(g) == 22 and g == h._ifc_guid("x") and g[0] in "0123"
+    assert h._step_str("it's \u00e9") == "'it''s \\X2\\00E9\\X0\\'"
+    f = tmp_path / "m.ifc"
+    h.write_ifc(str(f), "P", {"name": "S"}, [{"name": "B \u00fc", "footprint": [[0, 0], [1, 0], [1, 1]], "height": 1}])
+    assert h.ifc_inspect(str(f))["buildings"][0]["name"] == "B \u00fc"
+    with pytest.raises(ValueError, match="at least 3"):
+        h.write_ifc(str(f), "P", {"name": "S"}, [{"name": "B", "footprint": [[0, 0], [1, 0]], "height": 1}])
+    f.write_text("not ifc")
+    with pytest.raises(ValueError, match="not a STEP file"):
+        h.ifc_inspect(str(f))

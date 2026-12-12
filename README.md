@@ -148,6 +148,7 @@ address you do not want public, and commit.
 | `ple_harness/engines/` | the calculators and the CAD tools |
 | `ple_harness/cli.py` | local-directory mode without the kit (`python -m ple_harness`) |
 | `scripts/presubmit.py` | pre-submit guard |
+| `ple_harness/register_audit.py` | checks the citations in a requirement register against the task's real files |
 | `ple_harness/engines/library/` | the offline formula library, one module per field |
 | `CALCULATORS.md`, `scripts/catalog.py` | generated list of every calculator |
 | `PLE_HARNESS_PLAN.md` | design notes |

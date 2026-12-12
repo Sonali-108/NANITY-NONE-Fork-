@@ -165,8 +165,57 @@ HELPERS_NOTE = ("Helper module (already in the container; import it, do not rewr
                 "READERS: h.ifc_summary(path) (walls in world coordinates, storeys, doors, unit; no ifcopenshell needed), "
                 "h.ply_summary(path) (point-cloud extents and heights), h.dxf_summary(path) (layers, extents, texts), "
                 "h.compare_extents(ifc=..., dxf=..., scan=...) (do the sources agree?). "
-                "BUILDERS: h.write_xlsx, h.write_dxf, h.write_pdf, h.pack_zip(path, files, exact=[...]). "
+                "BUILDERS: h.write_xlsx, h.write_dxf, h.write_pdf, h.pack_zip(path, files, exact=[...]); Word: h.docx_text(path) shows a template's "
+                "paragraphs and tables, then h.docx_fill(template, out, {placeholder: value}), h.docx_fill_table, h.docx_set_paragraph, "
+                "h.docx_append(template, out, blocks), or h.write_docx(out, blocks) for a new one (blocks: ('h1'|'h2'|'p'|'b', text), "
+                "('bullets', [..]), ('table', {'columns': [..], 'rows': [[..]]})); IFC as plain text: h.write_ifc(path, project, site, "
+                "buildings, elements) and h.ifc_inspect(path) to read it back. "
                 "Measure the real files with the readers; never guess a dimension from raw text.")
+
+
+REGISTER_AUDIT_PATH = "/tmp/ple_register_audit.py"
+
+
+def register_note(workdir: str) -> str:
+    return ("If a deliverable is a register of the requirements you applied (columns such as document and clause), it is scored "
+            "on its citations: cite only documents that exist in the task folder, with a clause, table or equation number as "
+            "printed in that document; never cite a cancelled or superseded document as live (if you list one, say in the "
+            f"resolution that it was set aside). Check it before you finish: python3 {REGISTER_AUDIT_PATH} --root {workdir} "
+            "--deliverable <the register file or the zip that holds it>")
+
+
+def push_register_audit(remote: Remote) -> str:
+    try:
+        remote.write(REGISTER_AUDIT_PATH, (Path(__file__).parent / "register_audit.py").read_text(encoding="utf-8"))
+    except remote.fatal:
+        raise
+    except Exception:
+        return ""
+    return register_note(remote.workdir)
+
+
+def register_issues(remote: Remote, files: list[str]) -> list:
+    """Run the citation audit in the container over the deliverables: one Issue per row that cites a document that is not in the
+    data room, a superseded document as live, or a clause the document does not contain. [] when there is no register."""
+    from .critic import Issue
+    args = " ".join(f"--deliverable {shlex.quote(f)}" for f in files)
+    try:
+        code, out, _ = remote.exec(f"python3 {REGISTER_AUDIT_PATH} --root {shlex.quote(remote.workdir)} {args} --json", timeout=170)
+        data = json.loads(out.strip().splitlines()[-1]) if code == 0 and out.strip() else None
+    except Exception:
+        return []
+    if not data:
+        return []
+    fixes = {"doc_missing": ("major", "cite only a document that is in the task folder (use its real name), or delete the row"),
+             "superseded_live": ("major", "cite the live document, or say in the resolution column that the cancelled/superseded "
+                                           "one was set aside"),
+             "clause_missing": ("minor", "cite the section, table or equation number exactly as printed in that document")}
+    out_issues = []
+    for f in data.get("findings", []):
+        if f["kind"] in fixes:
+            sev, fix = fixes[f["kind"]]
+            out_issues.append(Issue(sev, "citation", f["where"], f["text"], fix=fix))
+    return out_issues
 
 
 ENGINES_DIR = "/tmp/ple_engines"
@@ -363,6 +412,9 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
     helpers = push_helpers(remote)
     if helpers:
         env_note += "\n" + helpers
+    audit_note = push_register_audit(remote)
+    if audit_note:
+        env_note += "\n" + audit_note
     engines_note = push_engines(remote)             # the engine division may script with them; RAW only when it is the sole worker
     engine_env = env_note + ("\n" + engines_note if engines_note else "")
     raw_env = engine_env if mode != "full" else env_note
@@ -420,7 +472,15 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
     mirror.pull(files)
 
     # ---- compare, grade, repair
-    critic = Critic(root, instruction, rels, inputs=input_names)
+    _reg_cache: dict = {}
+
+    def register_extra() -> list:
+        key = tuple((r, (root / r).stat().st_size, int((root / r).stat().st_mtime)) for r in rels if (root / r).exists())
+        if _reg_cache.get("key") != key:                              # the audit walks the data room: only when a file changed
+            _reg_cache["key"], _reg_cache["issues"] = key, register_issues(remote, files)
+        return _reg_cache["issues"]
+
+    critic = Critic(root, instruction, rels, inputs=input_names, extra=register_extra)
     raw_grade: SideGrade | None = None
     if mode == "full":
         usable_engine = out.engine is not None and out.engine.usable
@@ -449,7 +509,7 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
             prev_open = n_open
             new_grade = _repair(remote, client, raw_tools, cfg, instruction, brief, deliverables, files, rels, mirror,
                                 root, state, out, items, scripts, raw_grade, engine_grade, tally, trace, log, usable_left,
-                                cmp=cur_cmp, round_no=rnd, input_names=input_names)
+                                cmp=cur_cmp, round_no=rnd, input_names=input_names, extra=register_extra)
             if new_grade is None:
                 break
             raw_grade, cur_cmp = new_grade, out.after
@@ -469,7 +529,7 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
 def _repair(remote, client, tools, cfg, instruction, brief, deliverables, files, rels, mirror, root, state, out: Outcome,
             items, scripts, raw_grade: SideGrade, engine_grade: SideGrade | None, tally: Tally, trace, log,
             usable_left, cmp: Comparison | None = None, round_no: int = 1,
-            input_names: set[str] | None = None) -> SideGrade | None:
+            input_names: set[str] | None = None, extra=None) -> SideGrade | None:
     """RAW sees the engine's answer and the grading of both, then repairs (one round; the caller bounds the rounds). Files from before it are kept in case it
     makes things worse. Returns RAW's grade after the repair (None when nothing changed), so the final message is not stale."""
     eng = out.engine if out.engine is not None and out.engine.usable else None
@@ -501,7 +561,7 @@ def _repair(remote, client, tools, cfg, instruction, brief, deliverables, files,
     rin, rres = rep.inputs or out.raw.inputs, rep.results or out.raw.results
     after = grade_side("raw", items=items, scripts=scripts, inputs=rin, results=rres, root=root, state=state,
                        timeout=cfg.verifier_timeout, read_source=remote.read,
-                       critic=Critic(root, instruction, rels, inputs=input_names))
+                       critic=Critic(root, instruction, rels, inputs=input_names, extra=extra))
     if len(after.blocking()) > before:
         restore(root, rels, state / f"pre_repair{round_no}")
         mirror.push(files)

@@ -617,7 +617,9 @@ class Critic:
     """Deterministic review of the deliverables. `review()` returns every finding; `blocking()` the ones that matter."""
 
     def __init__(self, workdir: str | Path, spec_text: str, deliverables: list[str],
-                 final_message: Callable[[], str] | None = None, inputs: set[str] | None = None):
+                 final_message: Callable[[], str] | None = None, inputs: set[str] | None = None,
+                 extra: Callable[[], list["Issue"]] | None = None):
+        self.extra = extra                          # reviewers that need the task container (the register citation audit)
         self.workdir, self.spec, self.deliverables = Path(workdir), spec_text, list(deliverables)
         self.inputs = {i.lower() for i in (inputs or set())}      # names of files the task provides (never deliverables)
         self.final_message = final_message          # None: no final message to judge (the harness writes its own)
@@ -701,6 +703,11 @@ class Critic:
             issues += naming_issues(self.spec, produced, self.inputs) + self._final_message_issues(produced) + self._stub_issues() + self._thin_issues()
         except Exception as e:                            # a reviewer bug must never crash or block the run
             return [Issue("minor", "format", "critic", f"the review itself failed: {e!r}"[:200])]
+        if self.extra is not None:
+            try:
+                issues = list(issues) + list(self.extra())
+            except Exception:                              # an extra reviewer must never crash or block the run
+                pass
         if FORMULAS_REQUIRED.search(self.spec):
             for i in issues:
                 if "formula cells have no stored value" in i.problem:
