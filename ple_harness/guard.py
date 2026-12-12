@@ -14,13 +14,16 @@
 """
 from __future__ import annotations
 
+import difflib
 import math
 import re
+import shutil
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .tables import Row, norm_name
+from .tables import Row, norm_name, row_key
 
 GENERIC_LABELS = {"value", "values", "unit", "units", "total", "name", "item", "items", "quantity", "description", "note", "notes",
                   "check", "status", "result", "results", "basis", "id", "no", "remarks"}
@@ -51,6 +54,11 @@ class Approval:
         if any(n == a or (len(a) >= 4 and (n in a or a in n)) for a in self.names):
             return True
         return f" {n} " in f" {self.block} "
+
+    @property
+    def any(self) -> bool:
+        """Does anything approve a change at all: a "raw" verdict, or a blocking finding the repair had to fix."""
+        return bool(self.n_raw or self.block.strip())
 
     def covers_value(self, *vals: Any) -> bool:
         return any(_is_num(v) and any(_same(v, a) for a in self.values) for v in vals)
@@ -121,10 +129,23 @@ def guard_files(root: Path, rels: list[str], before_dir: Path, ap: Approval, rto
     """Put back the numbers that the repair changed without approval. Edits the files under `root` in place."""
     res = GuardResult()
     for rel in rels:
-        if Path(rel).suffix.lower() not in XLSX_EXT:
-            continue
+        ext = Path(rel).suffix.lower()
         old_path, new_path = before_dir / rel, root / rel
         if not (old_path.is_file() and new_path.is_file()):
+            continue
+        if ext in TEXT_GUARD_EXT:
+            _guard_text(rel, old_path, new_path, ap, rtol, res)
+            continue
+        if ext == ".docx":
+            _guard_docx(rel, old_path, new_path, ap, rtol, res)
+            continue
+        if ext not in XLSX_EXT:                      # pdf, ifc, images...: no value-level undo is possible
+            if not ap.any and old_path.read_bytes() != new_path.read_bytes():
+                shutil.copy2(old_path, new_path)     # nothing approves a change, so none may stand
+                res.messages.append(f"{rel}: restored whole (the repair changed it, and no verdict or blocking finding approves any change)")
+                res.reverted += 1
+            else:
+                res.messages.append(f"{rel}: edits not guarded at value level (file type {ext or 'none'}); the before/after grade still applies")
             continue
         try:
             before, after = xlsx_cells(old_path), xlsx_cells(new_path)
@@ -166,13 +187,124 @@ def guard_files(root: Path, rels: list[str], before_dir: Path, ap: Approval, rto
     return res
 
 
+# ------------------------------------------------------------------ text-like files and docx, line by line
+TEXT_GUARD_EXT = {".csv", ".tsv", ".md", ".txt", ".json", ".dxf", ".yaml", ".yml", ".xml", ".html", ".htm", ".tex"}
+_NUM = re.compile(r"[-+]?(?:\d[\d,]*\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+
+
+def _numbers(text: str) -> list[float]:
+    out = []
+    for m in _NUM.findall(text):
+        try:
+            out.append(float(m.replace(",", "")))
+        except ValueError:
+            pass
+    return out
+
+
+def _line_change_ok(old: str, new: str, ap: Approval, rtol: float) -> bool:
+    """May this replaced line stay? Same rule as the spreadsheet guard: the same numbers (only the format changed) stay; a
+    number a verdict covers stays; a rounding-size change that nothing approves goes back; a larger change stays only when
+    some "raw" verdict exists (a real fix may ripple), and is left to the grade."""
+    a, b = _numbers(old), _numbers(new)
+    if a == b:
+        return True
+    if any(ap.covers_value(x, y) for x, y in zip(a, b)) or ap.covers_label(re.sub(_NUM, " ", old)):
+        return True
+    noise = len(a) == len(b) and all(abs(x - y) <= rtol * max(abs(x), abs(y), 1e-12) for x, y in zip(a, b))
+    return bool(ap.n_raw) and not noise
+
+
+def _revert_lines(old_lines: list[str], new_lines: list[str], ap: Approval, rtol: float) -> tuple[list[str], list[tuple[int, str, str]]]:
+    """new_lines with unapproved replacements put back (one for one; inside a block of uneven length, line for line where the
+    text around the numbers is the same). Insertions and deletions are left alone: undoing them could break the structure
+    of the file (a DXF section, a JSON bracket)."""
+    out, undone = list(new_lines), []
+    sm = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag != "replace":
+            continue
+        even = i2 - i1 == j2 - j1
+        for k in range(min(i2 - i1, j2 - j1)):
+            o, n = old_lines[i1 + k], new_lines[j1 + k]
+            if not even and re.sub(_NUM, "#", o).strip() != re.sub(_NUM, "#", n).strip():
+                continue                              # in an uneven block only lines that differ in their numbers alone are paired
+            if not _line_change_ok(o, n, ap, rtol):
+                out[j1 + k] = o
+                undone.append((j1 + k + 1, n, o))
+    return out, undone
+
+
+def _guard_text(rel: str, old_path: Path, new_path: Path, ap: Approval, rtol: float, res: GuardResult) -> None:
+    try:
+        old = old_path.read_text("utf-8")
+        new = new_path.read_text("utf-8")
+    except (OSError, UnicodeDecodeError):
+        res.messages.append(f"{rel}: not guarded, could not be read as text")
+        return
+    if old == new:
+        return
+    old_lines, new_lines = old.splitlines(keepends=True), new.splitlines(keepends=True)
+    fixed, undone = _revert_lines(old_lines, new_lines, ap, rtol)
+    if not undone:
+        return
+    new_path.write_text("".join(fixed), "utf-8")
+    res.reverted += len(undone)
+    for ln, n, o in undone:
+        res.messages.append(f"{rel} line {ln}: {n.strip()[:60]!r} put back to {o.strip()[:60]!r} (no verdict approves this edit)")
+
+
+_W_T = re.compile(r"(<w:t(?:\s[^>]*)?>)([^<]*)(</w:t>)")
+
+
+def _guard_docx(rel: str, old_path: Path, new_path: Path, ap: Approval, rtol: float, res: GuardResult) -> None:
+    """Word text runs, one by one: a run whose numbers changed without approval is put back. Needs the same number of runs
+    before and after (a rewritten document cannot be matched run by run: then it is left to the grade)."""
+    try:
+        with zipfile.ZipFile(old_path) as zo, zipfile.ZipFile(new_path) as zn:
+            if "word/document.xml" not in zo.namelist() or "word/document.xml" not in zn.namelist():
+                return
+            old_xml, new_xml = zo.read("word/document.xml").decode("utf-8"), zn.read("word/document.xml").decode("utf-8")
+            members = [(i, zn.read(i.filename)) for i in zn.infolist()]
+    except Exception as e:
+        res.messages.append(f"{rel}: not guarded, could not be opened ({type(e).__name__})")
+        return
+    old_runs, new_runs = [m.group(2) for m in _W_T.finditer(old_xml)], [m.group(2) for m in _W_T.finditer(new_xml)]
+    if len(old_runs) != len(new_runs):
+        res.messages.append(f"{rel}: text runs were added or removed; value-level guard skipped")
+        return
+    undone: list[tuple[int, str, str]] = []
+    it = iter(range(len(new_runs)))
+
+    def fix(m: re.Match) -> str:
+        i = next(it)
+        o, n = old_runs[i], new_runs[i]
+        if o != n and not _line_change_ok(o, n, ap, rtol):
+            undone.append((i + 1, n, o))
+            return m.group(1) + o + m.group(3)
+        return m.group(0)
+
+    fixed_xml = _W_T.sub(fix, new_xml)
+    if not undone:
+        return
+    tmp = new_path.with_suffix(new_path.suffix + ".guard")
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info, data in members:
+            zout.writestr(info, fixed_xml.encode("utf-8") if info.filename == "word/document.xml" else data)
+    shutil.move(str(tmp), str(new_path))
+    res.reverted += len(undone)
+    for i, n, o in undone:
+        res.messages.append(f"{rel} text run {i}: {n[:60]!r} put back to {o[:60]!r} (no verdict approves this edit)")
+
+
 # ------------------------------------------------------------------ RAW's own tables
 def guard_rows(before: list[Row], after: list[Row], ap: Approval, rtol: float) -> tuple[list[Row], list[str]]:
     """RAW's tables after the repair, with unapproved changes to a number put back (same rule as the files)."""
-    old = {norm_name(r.quantity): r for r in before}
+    old = {row_key(r): r for r in before}
+    old.update({norm_name(r.quantity): r for r in before if norm_name(r.quantity) not in old})
     out, msgs = [], []
     for r in after:
-        o = old.get(norm_name(r.quantity))
+        o = old.get(row_key(r)) or old.get(norm_name(r.quantity))
         if o is None or not (_is_num(o.value) and _is_num(r.value)) or _same(o.value, r.value, 1e-12):
             out.append(r)
             continue

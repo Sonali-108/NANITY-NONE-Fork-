@@ -247,6 +247,72 @@ def clause_in_text(label: str, num: str, text: str) -> bool:
     return False
 
 
+# ------------------------------------------------------------------------------------------------ the value under its clause
+HEADING = re.compile(r"^[ \t]*(?:(?:section|sec\.?|clause|article|paragraph|para\.?)[ \t]+|\u00a7[ \t]*)?(\d+(?:\.\d+)*)[.)]?[ \t]+(?=[A-Za-z(])", re.I | re.M)
+PLAIN_CLAUSE_LABELS = {"", "section", "sec", "clause", "article", "art", "paragraph", "para"}
+NUMBER_CELL = re.compile(r"[-+]?\d[\d,]*\.?\d*")
+
+
+def numeric_clause(clause: str) -> str | None:
+    """The one dotted/plain section number a clause cell names ("Section 4.4" -> "4.4"), or None for tables, notes, several clauses."""
+    toks = [n for lb, n in clause_tokens(clause) if lb in PLAIN_CLAUSE_LABELS and re.fullmatch(r"\d+(?:\.\d+)*", n)]
+    return toks[0] if len(toks) == 1 and len(clause_tokens(clause)) == 1 else None
+
+
+def value_number(value: str) -> float | None:
+    v = str(value or "").strip()
+    if not NUMBER_CELL.fullmatch(v):
+        return None
+    try:
+        x = float(v.replace(",", ""))
+    except ValueError:
+        return None
+    return None if (abs(x) < 10 and float(x).is_integer()) else x          # "1", "2" print everywhere: no evidence either way
+
+
+def headings(text: str) -> list[tuple[int, str]]:
+    out = []
+    for m in HEADING.finditer(text):
+        num = m.group(1)
+        if "." in num or text[m.end():m.end() + 1].isupper():              # a plain integer heading is followed by a capital
+            out.append((m.start(), num))
+    return out
+
+
+def value_under_clause(text: str, clause: str, value: str) -> tuple[str, str] | None:
+    """Where is a row's number printed, and does it sit under the clause the row cites? (kind, text) or None when fine or not judgeable.
+      clause_coarse    printed under a sub-clause of the cited one (cite the sub-clause: a parent citation does not name the clause)
+      clause_mismatch  printed only under other clauses
+      value_missing    printed nowhere in the document
+    Only numeric section clauses and numeric values are judged, and only when the cited clause is a heading found in the text."""
+    c, x = numeric_clause(clause), value_number(value)
+    heads = headings(text)
+    if c is None or x is None or len(text) < 200 or c not in {h for _, h in heads}:
+        return None
+    forms = {f"{x:g}", str(value).strip().replace(",", ""), f"{x:,.0f}" if float(x).is_integer() else ""} - {""}
+    pat = re.compile(r"(?<![\d.,])(?:" + "|".join(re.escape(f) for f in sorted(forms, key=len, reverse=True)) + r")(?![\d]|\.\d)")
+    pos = [m.start() for m in pat.finditer(text)][:300]
+    if not pos:
+        return "value_missing", f"the value {value!r} is not printed anywhere in the cited document: check that it was read correctly"
+    import bisect
+    starts = [p for p, _ in heads]
+    under = set()
+    for p in pos:
+        i = bisect.bisect_right(starts, p) - 1
+        if i >= 0:
+            under.add(heads[i][1])
+    if c in under:
+        return None
+    kids = sorted((h for h in under if h.startswith(c + ".")), key=lambda h: (h.count("."), h))
+    if kids:
+        return "clause_coarse", (f"the value {value!r} is printed under clause {', '.join(kids[:3])}, not under {c}: cite the clause "
+                                 "that prints it (a parent clause does not name it)")
+    if under:
+        return "clause_mismatch", (f"the value {value!r} is printed under clause {', '.join(sorted(under)[:3])}, not under {c}: "
+                                   "cite the clause where the number is printed")
+    return None
+
+
 # ------------------------------------------------------------------------------------------------ registers
 HEADER_KEYS = ("document", "clause")
 
@@ -264,18 +330,24 @@ def _header_map(cells: list) -> dict[str, int] | None:
 
 
 def _rows_from_grid(grid: list[list]) -> list[dict] | None:
-    for hi in range(min(6, len(grid))):
-        hm = _header_map(grid[hi])
-        if hm:
-            rows = []
-            for ri, r in enumerate(grid[hi + 1:], start=1):
-                if not any(c not in (None, "") for c in r):
-                    continue
-                get = lambda k: (str(r[hm[k]]).strip() if k in hm and hm[k] < len(r) and r[hm[k]] is not None else "")
-                rows.append({"n": ri, "id": get("req_id") or get("id") or str(ri), "document": get("document"),
-                             "clause": get("clause"), "resolution": get("resolution"), "requirement": get("requirement")})
-            return rows
-    return None
+    """Every register block in a grid: the first header sits in the first rows, further header rows (a second table lower in the
+    same sheet) start new blocks. Rows before the first header are not register rows."""
+    hm, rows, start = None, [], 0
+    for gi, r in enumerate(grid):
+        cand = _header_map(r) if (hm is not None or gi < 6) else None
+        if hm is None and gi >= 6:
+            break
+        if cand:
+            hm, start = cand, gi
+            continue
+        if hm is None or sum(c not in (None, "") for c in r) < 2:       # blank rows and one-cell title lines are not register rows
+            continue
+        get = lambda k: (str(r[hm[k]]).strip() if k in hm and hm[k] < len(r) and r[hm[k]] is not None else "")
+        n = len(rows) + 1
+        rows.append({"n": n, "id": get("req_id") or get("id") or str(n), "document": get("document"),
+                     "clause": get("clause"), "resolution": get("resolution"), "requirement": get("requirement"),
+                     "value": get("value"), "line": gi + 1})
+    return rows if hm is not None else None
 
 
 def _md_grid(text: str) -> list[list]:
@@ -296,7 +368,10 @@ def find_registers(path: Path) -> list[tuple[str, list[dict]]]:
             for ws in wb.worksheets:
                 rows = _rows_from_grid([list(r) for r in ws.iter_rows(values_only=True, max_row=3000)])
                 if rows:
-                    found.append((f"{path.name}:{ws.title}", rows))
+                    label = f"{path.name}:{ws.title}"
+                    if getattr(ws, "sheet_state", "visible") != "visible":
+                        label += " [hidden sheet]"
+                    found.append((label, rows))
             wb.close()
         elif ext in (".csv", ".tsv"):
             text = path.read_text("utf-8", "ignore")
@@ -340,11 +415,31 @@ def audit(root: Path, deliverables: list[Path], budget: float = BUDGET_SEC) -> d
         registers += find_registers(d)
     if not registers:                                                   # nothing to audit: skip walking the data room
         return {"stats": {"rows": 0, "verified": 0, "doc_missing": 0, "clause_missing": 0, "superseded_live": 0,
-                          "unverifiable": 0, "registers": 0, "sources_indexed": 0}, "findings": [], "registers": []}
+                          "unverifiable": 0, "registers": 0, "sources_indexed": 0, "duplicate_row": 0, "incomplete_row": 0,
+                          "hidden_sheet": 0, "clause_coarse": 0, "clause_mismatch": 0, "value_missing": 0}, "findings": [], "registers": []}
     sources = [s for s in index_sources(root, exclude) if s.path.resolve().parent not in out_dirs]
     findings: list[dict] = []
     stats = {"rows": 0, "verified": 0, "doc_missing": 0, "clause_missing": 0, "superseded_live": 0, "unverifiable": 0}
+    stats.update({"duplicate_row": 0, "incomplete_row": 0, "hidden_sheet": 0, "clause_coarse": 0, "clause_mismatch": 0, "value_missing": 0})
     for label, rows in registers:
+        if "[hidden sheet]" in label:
+            stats["hidden_sheet"] += len(rows)
+            findings.append({"kind": "hidden_sheet", "where": label, "n": 0,
+                             "text": f"the register is on a hidden sheet ({len(rows)} rows): a reader that skips hidden sheets "
+                                     "will not count them; make the sheet visible"})
+        seen: dict[tuple, int] = {}
+        for r in rows:
+            key = (norm(r["document"]), norm(r["clause"]), norm(r["requirement"]), norm(r["resolution"]))
+            if all(key[:3]) and key in seen:
+                stats["duplicate_row"] += 1
+                findings.append({"kind": "duplicate_row", "where": f"{label} row {r['n']} ({r['id']})", "n": r["n"],
+                                 "text": f"repeats row {seen[key]} (same document, clause, requirement and resolution): a duplicate adds no "
+                                         "requirement, only a row that may be counted as wrong"})
+            seen.setdefault(key, r["n"])
+            if not r["requirement"] and r["document"]:
+                stats["incomplete_row"] += 1
+                findings.append({"kind": "incomplete_row", "where": f"{label} row {r['n']} ({r['id']})", "n": r["n"],
+                                 "text": "has a citation but no requirement text"})
         for r in rows:
             stats["rows"] += 1
             where = f"{label} row {r['n']} ({r['id']})"
@@ -382,6 +477,12 @@ def audit(root: Path, deliverables: list[Path], budget: float = BUDGET_SEC) -> d
                                              "equation number as printed there"})
                     stats["clause_missing"] += 1
                     ok = False
+            if ok and toks and text.strip() and time.time() < deadline:
+                vc = value_under_clause(text, clause, r["value"])
+                if vc:
+                    findings.append({"kind": vc[0], "where": where, "n": r["n"], "text": vc[1]})
+                    stats[vc[0]] += 1
+                    ok = vc[0] == "value_missing" and ok
             elif not toks:
                 findings.append({"kind": "clause_missing", "where": where, "n": r["n"],
                                  "text": f"clause {clause!r} names no section, table, figure or equation number"})
@@ -400,7 +501,12 @@ def render(result: dict, limit: int = 40) -> str:
         return "no register table (a 'document' and a 'clause' column) found in the deliverables"
     head = (f"{s['rows']} register rows over {s['sources_indexed']} task files: {s['verified']} clean, {s['doc_missing']} cite a document "
             f"that is not in the data room, {s['clause_missing']} cite a clause not found in the document, {s['superseded_live']} "
-            f"use a superseded/cancelled document as live, {s['unverifiable']} could not be checked")
+            f"use a superseded/cancelled document as live, {s['unverifiable']} could not be checked"
+            + (f"; {s['duplicate_row']} duplicate rows" if s.get("duplicate_row") else "")
+            + (f"; {s['hidden_sheet']} rows on hidden sheets" if s.get("hidden_sheet") else "")
+            + (f"; {s['clause_coarse']} cite a parent of the clause that prints the value" if s.get("clause_coarse") else "")
+            + (f"; {s['clause_mismatch']} cite a clause that does not print the value" if s.get("clause_mismatch") else "")
+            + (f"; {s['value_missing']} values not found in the document" if s.get("value_missing") else ""))
     lines = [f"- {f['where']}: {f['text']}" for f in result["findings"][:limit] if f["kind"] != "unverifiable"]
     more = len(result["findings"]) - limit
     return head + ("\n" + "\n".join(lines) if lines else "") + (f"\n(+{more} more)" if more > 0 else "")

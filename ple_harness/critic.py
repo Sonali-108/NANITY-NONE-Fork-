@@ -665,6 +665,13 @@ class Critic:
                     out.append(Issue("minor", "completeness", rel, f))
         return out
 
+    def _crossfile_issues(self) -> list[Issue]:
+        """The same quantity stated with different values in different deliverables (parsed back from the files)."""
+        from .crossfile import review
+        return [Issue("major", "agreement", "deliverables", line, "",
+                      "state the quantity once, from one computed value, and regenerate every file that repeats it")
+                for line in review(self.workdir, self.deliverables)[:12]]
+
     REPORT_EXT = {"pdf", "md", "docx", "txt"}
 
     def _thin_issues(self) -> list[Issue]:
@@ -700,7 +707,7 @@ class Critic:
             reports = self.inspect()
             issues = [i for r in reports for i in r.issues]
             produced = self.produced_names(reports)
-            issues += naming_issues(self.spec, produced, self.inputs) + self._final_message_issues(produced) + self._stub_issues() + self._thin_issues()
+            issues += naming_issues(self.spec, produced, self.inputs) + self._final_message_issues(produced) + self._stub_issues() + self._thin_issues() + self._crossfile_issues()
         except Exception as e:                            # a reviewer bug must never crash or block the run
             return [Issue("minor", "format", "critic", f"the review itself failed: {e!r}"[:200])]
         if self.extra is not None:

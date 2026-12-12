@@ -18,6 +18,7 @@ from .tester import parse_json_block
 from .writer import run_step
 
 MAX_STEPS = 10
+MAX_QUANTITIES = 120
 MAX_PLAN_TURNS = 25
 
 
@@ -54,6 +55,8 @@ class Plan:
     deliverables: list[str] = field(default_factory=list)
     steps: list[str] = field(default_factory=list)
     register: list[RegItem] = field(default_factory=list)
+    quantities: list[dict] = field(default_factory=list)   # the quantity schema: {id, label, unit, kind}
+    uncovered: list[str] = field(default_factory=list)     # task sentences that had no register item; code added items for them
 
     def items_for(self, n: int) -> list[RegItem]:
         return [i for i in self.register if i.step == n]
@@ -75,6 +78,11 @@ class Plan:
             parts.append("Requirements:\n" + "\n".join(f"- {r}" for r in self.requirements))
         if self.input_files:
             parts.append("Input files:\n" + "\n".join(f"- {f['path']}: {f['holds']}".rstrip(": ") for f in self.input_files))
+        if self.quantities:
+            parts.append("Quantities (both divisions record these under the SAME id; copy the id into the \"id\" field of the row, "
+                         "and add rows for other numbers without an id):\n" + "\n".join(
+                f"- {q['id']}: {q['label']}" + (f" [{q['unit']}]" if q.get("unit") else "") + (f" ({q['kind']})" if q.get("kind") else "")
+                for q in self.quantities))
         if self.deliverables:
             parts.append("Output files:\n" + "\n".join(f"- {d}" for d in self.deliverables))
         if self.register:
@@ -93,6 +101,26 @@ def _strings(raw) -> list[str]:
         if isinstance(x, str) and x.strip():
             out.append(re.sub(r"^\s*\d+[.)]\s*", "", x.strip()))
     return out
+
+
+QUANTITY_KINDS = ("count", "categorical", "closed-form", "model-derived", "input", "definition")
+
+
+def _quantities(raw) -> list[dict]:
+    """The planner's quantity schema, cleaned: unique ids, a label each. Ids are compared without case or punctuation."""
+    from .tables import norm_qid
+    out, seen = [], set()
+    for x in raw if isinstance(raw, list) else []:
+        if not isinstance(x, dict):
+            continue
+        qid, label = str(x.get("id") or "").strip(), str(x.get("label") or x.get("quantity") or x.get("name") or "").strip()
+        if not qid or not label or norm_qid(qid) in seen:
+            continue
+        seen.add(norm_qid(qid))
+        kind = str(x.get("kind") or "").strip().lower()
+        out.append({"id": qid, "label": label, "unit": str(x.get("unit") or "").strip(),
+                    "kind": kind if kind in QUANTITY_KINDS else ""})
+    return out[:MAX_QUANTITIES]
 
 
 def _register(raw, n_steps: int, deliverables: list[str], instruction: str) -> list[RegItem]:
@@ -127,6 +155,57 @@ def _register(raw, n_steps: int, deliverables: list[str], instruction: str) -> l
     return items
 
 
+REQUIREMENT_WORDS = re.compile(r"\b(shall|must|provide|provides|report|reports|include|includes|including|submit|deliver|list|tabulate|"
+                               r"identify|document|state|record|produce|prepare|calculate|compute|verify)\b", re.I)
+_STOPWORDS = {"the", "and", "for", "that", "with", "this", "from", "each", "all", "any", "are", "was", "will", "have", "has", "its",
+              "per", "not", "than", "then", "also", "into", "such", "may", "can", "shall", "must", "should", "provide", "include",
+              "report", "submit", "deliver", "list", "your", "you", "they", "their", "them", "when", "where", "which", "while"}
+MAX_ADDED = 60
+
+
+def _content_tokens(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9][a-z0-9.\-]*", text.lower()) if len(w) > 2 and w not in _STOPWORDS}
+
+
+def requirement_sentences(instruction: str) -> list[str]:
+    """Sentences (or bullet lines) of the task text that state something to deliver: they contain shall, must, provide, report,
+    include, submit... A sentence is one unit however the task formats it (bullets, numbered lines, prose)."""
+    out, seen = [], set()
+    for block in re.split(r"\n\s*\n|\n(?=\s*(?:[-*•]|\d+[.)]|[A-Za-z][.)])\s)", instruction or ""):
+        for sent in re.split(r"(?<=[.;!?])\s+(?=[A-Z0-9(\"'])", " ".join(block.split())):
+            s = sent.strip()
+            if 25 <= len(s) <= 700 and REQUIREMENT_WORDS.search(s) and s.lower() not in seen:
+                seen.add(s.lower())
+                out.append(s)
+    return out
+
+
+def covered_by(sentence: str, items: list["RegItem"]) -> bool:
+    """A sentence is covered when an item quotes it, or the item's own words (original, details, file) hold most of its content words."""
+    from .critic import quote_in_text
+    toks = _content_tokens(sentence)
+    for it in items:
+        if it.original and (quote_in_text(it.original, sentence) or quote_in_text(sentence, it.original)):
+            return True
+        have = _content_tokens(f"{it.original} {it.details} {it.file}")
+        if toks and len(toks & have) / len(toks) >= 0.6:
+            return True
+    return False
+
+
+def add_uncovered(instruction: str, items: list["RegItem"], steps: list[str]) -> list[str]:
+    """Add a register item for every requirement sentence of the task that no item covers. The step is the one whose words overlap
+    the sentence most (the last step when none does). Returns the sentences added."""
+    missing = [s for s in requirement_sentences(instruction) if not covered_by(s, items)][:MAX_ADDED]
+    step_tokens = [_content_tokens(x) for x in steps]
+    for k, sent in enumerate(missing, 1):
+        toks = _content_tokens(sent)
+        best = max(range(len(steps)), key=lambda i: (len(toks & step_tokens[i]), i)) if steps else 0
+        items.append(RegItem(f"T{k}", original=sent, details="This requirement of the task had no item of its own: deliver it explicitly "
+                             "and say where it is delivered.", step=best + 1, verified=True))
+    return missing
+
+
 def parse_plan(text: str, instruction: str = "") -> Plan:
     data = parse_json_block(text)
     if not isinstance(data, dict):
@@ -141,8 +220,9 @@ def parse_plan(text: str, instruction: str = "") -> Plan:
         elif isinstance(f, str) and f.strip():
             files.append({"path": f.strip(), "holds": ""})
     deliverables = _strings(data.get("deliverables"))
-    return Plan(_strings(data.get("requirements")), files, deliverables, steps,
-                _register(data.get("register"), len(steps), deliverables, instruction) if data.get("register") else [])
+    register = _register(data.get("register"), len(steps), deliverables, instruction) if data.get("register") else []
+    added = add_uncovered(instruction, register, steps) if register and instruction else []
+    return Plan(_strings(data.get("requirements")), files, deliverables, steps, register, _quantities(data.get("quantities")), added)
 
 
 def single_step_plan(instruction: str) -> Plan:

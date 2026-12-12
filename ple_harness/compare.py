@@ -22,6 +22,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from .engines import REGISTRY
 from .engines import call as engine_call
 from .tables import Row, norm_name
 
@@ -32,6 +33,15 @@ ATOL = 1e-12
 NO_UNIT = {"", "-", "none", "dimensionless", "ratio", "1"}
 
 
+def engine_backed(basis: str) -> bool:
+    """True when a result's basis names one of the engine calculators: a value with nothing behind it is unverified."""
+    return any(tok in REGISTRY for tok in re.findall(r"[A-Za-z0-9_]+", str(basis or "")))
+
+
+UNVERIFIED_NOTE = ("[engine-side UNVERIFIED: no calculator behind the engine value. Do not change your files toward it; "
+                   "flag it as unverified]")
+
+
 @dataclass
 class Diff:
     table: str            # "input" | "result"
@@ -40,9 +50,11 @@ class Diff:
     engine: Any
     raw: Any
     detail: str = ""
+    engine_unverified: bool = False     # a result whose engine value has no calculator behind it
 
     def line(self) -> str:
-        return f"[{self.table}] {self.quantity}: engine {self.engine} vs RAW {self.raw}. {self.detail}".strip()
+        tail = " " + UNVERIFIED_NOTE if self.engine_unverified else ""
+        return f"[{self.table}] {self.quantity}: engine {self.engine} vs RAW {self.raw}. {self.detail}".strip() + tail
 
 
 @dataclass
@@ -68,11 +80,12 @@ class Comparison:
     def items(self) -> list[dict]:
         """Everything that needs a verdict, numbered from 1 in a fixed order: value differences, then rows on one side only.
         {id, quantity, text}. The repair must answer every id; `render(numbered=True)` prints the same ids."""
-        out = [{"id": 0, "quantity": d.quantity, "text": d.line()} for d in self.diffs]
+        out = [{"id": 0, "quantity": d.quantity, "text": d.line(), "engine_unverified": d.engine_unverified} for d in self.diffs]
         for side, rows in (("engine only", self.only_engine), ("RAW only", self.only_raw)):
             for table, r in rows:
-                out.append({"id": 0, "quantity": r.quantity,
-                            "text": f"[{table}] {side}: {r.quantity} = {r.value} {r.unit}".rstrip()})
+                unv = side == "engine only" and table == "result" and not engine_backed(r.basis)
+                out.append({"id": 0, "quantity": r.quantity, "engine_unverified": unv,
+                            "text": f"[{table}] {side}: {r.quantity} = {r.value} {r.unit}".rstrip() + (" " + UNVERIFIED_NOTE if unv else "")})
         for n, it in enumerate(out, 1):
             it["id"] = n
         return out
@@ -84,10 +97,7 @@ class Comparison:
         if numbered:
             lines += [f"#{it['id']} {it['text']}" for it in self.items()]
         else:
-            lines += [d.line() for d in self.diffs]
-            for side, rows in (("engine only", self.only_engine), ("RAW only", self.only_raw)):
-                for table, r in rows:
-                    lines.append(f"[{table}] {side}: {r.quantity} = {r.value} {r.unit}".rstrip())
+            lines += [it["text"] for it in self.items()]
         if self.settled:
             lines.append("Settled by code from the files (no verdict needed): " + " | ".join(self.settled))
         if len(lines) == 1:
@@ -259,6 +269,7 @@ def pair_rows(engine: list[Row], raw: list[Row], by_location: bool) -> tuple[lis
                     right.remove(r)
                     break
 
+    take(lambda e, r: bool(e.qid) and e.qid == r.qid)                  # the plan's stable ids first: no wording involved
     take(lambda e, r: norm_name(e.quantity) == norm_name(r.quantity))
     take(lambda e, r: bool(_core(e.quantity)) and _core(e.quantity) == _core(r.quantity))
     if by_location:
@@ -298,6 +309,7 @@ def compare_tables(engine_inputs: list[Row], engine_results: list[Row], raw_inpu
         for e, r in pairs:
             d = compare_values(table, e, r, rtol)
             if d:
+                d.engine_unverified = table == "result" and not engine_backed(e.basis)
                 cmp.diffs.append(d)
         cmp.only_engine += [(table, e) for e in only_e]
         cmp.only_raw += [(table, r) for r in only_r]

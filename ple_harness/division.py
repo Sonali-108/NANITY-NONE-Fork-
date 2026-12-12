@@ -155,7 +155,9 @@ def _parse_repair(text: str) -> Repair:
     return Repair(parse_rows(data.get("inputs")), parse_rows(data.get("results")), dec, str(data.get("note", "")).strip())
 
 
-VERDICTS = ("raw", "engine", "neither", "unclear")
+VERDICTS = ("raw", "engine", "neither", "unclear", "unverifiable", "unverified")
+# unverifiable: the cited source could not be read, so no side can be judged. unverified: the engine value has no
+# calculator behind it (engine-side), so it may be flagged but never drives a repair.
 
 
 def judged_ids(items: list[dict], decisions: list[dict]) -> dict[int, dict]:
@@ -191,7 +193,7 @@ def complete_decisions(client: LLMClient, items: list[dict], decisions: list[dic
     missing = [it for it in items if it["id"] not in done]
     if missing:
         ask = ("You gave no decision for these numbered differences. Reply with ONLY a JSON list, one object per number: "
-               '{"id": n, "wrong_side": "raw" | "engine" | "neither" | "unclear", "reason": "one line"}. '
+               '{"id": n, "wrong_side": "raw" | "engine" | "neither" | "unclear" | "unverifiable" | "unverified", "reason": "one line"}. '
                "Use \"unclear\" when you could not decide; do not leave a number out.\n\n"
                + "\n".join(f"#{it['id']} {it['text']}" for it in missing))
         try:
@@ -207,6 +209,18 @@ def complete_decisions(client: LLMClient, items: list[dict], decisions: list[dic
             log(f"verdict follow-up failed: {e}"[:300])
     final = [done[it["id"]] for it in items if it["id"] in done]
     return final, [it for it in items if it["id"] not in done]
+
+
+def apply_unverified_policy(items: list[dict], decisions: list[dict]) -> list[dict]:
+    """Engine-side unverified results never drive a repair: a "raw" verdict on a difference whose engine value has no
+    calculator behind it is recorded as "unverified" (with the original reason kept), so nothing is approved for change."""
+    flagged = {it["id"] for it in items if it.get("engine_unverified")}
+    out = []
+    for d in decisions:
+        if d.get("id") in flagged and d.get("wrong_side") == "raw":
+            d = {**d, "wrong_side": "unverified", "reason": ("unverified (engine-side): " + str(d.get("reason", ""))).strip()}
+        out.append(d)
+    return out
 
 
 def repair_message(instruction: str, brief: str, deliverables: list[str], raw_in: list[Row], raw_res: list[Row],

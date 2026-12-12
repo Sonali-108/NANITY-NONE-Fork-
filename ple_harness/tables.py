@@ -28,6 +28,7 @@ class Row:
     location: str = ""
     basis: str = ""
     quote: str = ""          # short verbatim text from the cited file that shows the value
+    qid: str = ""            # stable quantity id from the plan's quantity schema ("" when the quantity is not in it)
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -36,6 +37,16 @@ class Row:
 def norm_name(text: str) -> str:
     """Quantity names are compared in this form: lower case, words only, single spaces."""
     return re.sub(r"[^a-z0-9]+", " ", str(text).lower()).strip()
+
+
+def norm_qid(v: Any) -> str:
+    """Quantity ids compare case-blind and without punctuation: "Q-07", "q07" and "Q 07" are one id."""
+    return re.sub(r"[^a-z0-9]+", "", str(v or "").lower())
+
+
+def row_key(r: Row) -> str:
+    """What identifies a row when tables are merged: its stable id when it has one, else its normalised name."""
+    return f"#{r.qid}" if r.qid else norm_name(r.quantity)
 
 
 def _coerce_value(v: Any) -> Any:
@@ -73,7 +84,8 @@ def parse_rows(raw: Any) -> list[Row]:
                         str(_first(it, "source_file", "file", "source")).strip(),
                         str(_first(it, "location", "loc", "where")).strip(),
                         str(_first(it, "basis", "method", "calculator")).strip(),
-                        str(_first(it, "quote", "verbatim", "excerpt")).strip()))
+                        str(_first(it, "quote", "verbatim", "excerpt")).strip(),
+                        norm_qid(_first(it, "qid", "quantity_id", "id"))))
     return rows
 
 
@@ -87,9 +99,9 @@ def parse_step_reply(text: str) -> tuple[list[Row], list[Row], str]:
 
 def merge_rows(old: list[Row], new: list[Row]) -> list[Row]:
     """Rows saved so far plus a step's rows; a later row for the same quantity replaces the earlier one."""
-    out = {norm_name(r.quantity): r for r in old}
+    out = {row_key(r): r for r in old}
     for r in new:
-        out[norm_name(r.quantity)] = r
+        out[row_key(r)] = r
     return list(out.values())
 
 
@@ -105,7 +117,7 @@ def render_rows(rows: list[Row], inputs: bool) -> str:
     for r in rows[:MAX_RENDER_ROWS]:
         tail = (f" [{r.source_file}{' @ ' + r.location if r.location else ''}]" if inputs and r.source_file
                 else f" (basis: {r.basis})" if not inputs and r.basis else "")
-        lines.append(f"- {r.quantity} = {_fmt(r.value)} {r.unit}".rstrip() + tail)
+        lines.append(f"- {'[' + r.qid + '] ' if r.qid else ''}{r.quantity} = {_fmt(r.value)} {r.unit}".rstrip() + tail)
     if len(rows) > MAX_RENDER_ROWS:
         lines.append(f"- ... {len(rows) - MAX_RENDER_ROWS} more rows")
     return "\n".join(lines)

@@ -28,7 +28,7 @@ from pathlib import Path
 from .compare import RTOL_RESULTS, Comparison, compare_tables
 from .config import Config
 from .critic import Critic, excerpt_around
-from .division import (DivisionResult, Repair, Tally, budgeted, complete_decisions, repair_message, run_checklist,
+from .division import (DivisionResult, apply_unverified_policy, Repair, Tally, budgeted, complete_decisions, repair_message, run_checklist,
                        run_division, run_repair)
 from .failures import render as render_failures
 from .failures import retrieve
@@ -180,7 +180,8 @@ REGISTER_AUDIT_PATH = "/tmp/ple_register_audit.py"
 def register_note(workdir: str) -> str:
     return ("If a deliverable is a register of the requirements you applied (columns such as document and clause), it is scored "
             "on its citations: cite only documents that exist in the task folder, with a clause, table or equation number as "
-            "printed in that document; never cite a cancelled or superseded document as live (if you list one, say in the "
+            "printed in that document, and for each value the narrowest clause under which that document prints the number (one clause per row; "
+            "a parent section does not name a value printed in its sub-clause); never cite a cancelled or superseded document as live (if you list one, say in the "
             f"resolution that it was set aside). Check it before you finish: python3 {REGISTER_AUDIT_PATH} --root {workdir} "
             "--deliverable <the register file or the zip that holds it>")
 
@@ -195,28 +196,39 @@ def push_register_audit(remote: Remote) -> str:
     return register_note(remote.workdir)
 
 
-def register_issues(remote: Remote, files: list[str]) -> list:
-    """Run the citation audit in the container over the deliverables: one Issue per row that cites a document that is not in the
-    data room, a superseded document as live, or a clause the document does not contain. [] when there is no register."""
+def register_report(remote: Remote, files: list[str]) -> tuple[list, list[str]]:
+    """Run the citation audit in the container over the deliverables and re-parse every register in them.
+    ([one Issue per row that cites a document that is not in the data room, a superseded document as live, a clause the
+    document does not contain, a duplicate row or a hidden sheet], ["file:sheet N rows", ...]). ([], []) when there is no register."""
     from .critic import Issue
     args = " ".join(f"--deliverable {shlex.quote(f)}" for f in files)
     try:
         code, out, _ = remote.exec(f"python3 {REGISTER_AUDIT_PATH} --root {shlex.quote(remote.workdir)} {args} --json", timeout=170)
         data = json.loads(out.strip().splitlines()[-1]) if code == 0 and out.strip() else None
     except Exception:
-        return []
+        return [], []
     if not data:
-        return []
+        return [], []
     fixes = {"doc_missing": ("major", "cite only a document that is in the task folder (use its real name), or delete the row"),
              "superseded_live": ("major", "cite the live document, or say in the resolution column that the cancelled/superseded "
                                            "one was set aside"),
-             "clause_missing": ("minor", "cite the section, table or equation number exactly as printed in that document")}
+             "clause_missing": ("minor", "cite the section, table or equation number exactly as printed in that document"),
+             "duplicate_row": ("minor", "delete the repeated row: one requirement is one row"),
+             "hidden_sheet": ("major", "put the register on a visible sheet: rows on a hidden sheet may not be counted"),
+             "incomplete_row": ("minor", "write the requirement text of the row"),
+             "clause_coarse": ("major", "cite the sub-clause under which the document prints the value, exactly as numbered there"),
+             "clause_mismatch": ("minor", "cite the clause under which the document prints the value, or correct the value"),
+             "value_missing": ("minor", "re-read the document and copy the number as printed, or drop the row")}
     out_issues = []
     for f in data.get("findings", []):
         if f["kind"] in fixes:
             sev, fix = fixes[f["kind"]]
             out_issues.append(Issue(sev, "citation", f["where"], f["text"], fix=fix))
-    return out_issues
+    return out_issues, [f"{r['name']} {r['rows']} rows" for r in data.get("registers", [])]
+
+
+def register_issues(remote: Remote, files: list[str]) -> list:
+    return register_report(remote, files)[0]
 
 
 ENGINES_DIR = "/tmp/ple_engines"
@@ -341,6 +353,8 @@ class Outcome:
     unverified: list[str] = field(default_factory=list)
     repair_error: str = ""
     guarded: list[str] = field(default_factory=list)       # edits the repair guard put back
+    register_rows: list[str] = field(default_factory=list)   # registers as re-parsed from the delivered files: "file:sheet N rows"
+    uncovered: list[str] = field(default_factory=list)       # task requirements the plan's register did not cover (added by code)
 
 
 def compose_final(summary: str, deliverables: list[str], o: Outcome) -> str:
@@ -367,10 +381,14 @@ def compose_final(summary: str, deliverables: list[str], o: Outcome) -> str:
         else:
             n = len(c.diffs) + sum(1 for _ in c.only_engine + c.only_raw)
             if o.repaired:
-                tally = {w: sum(1 for d in o.decisions if d.get("wrong_side") == w) for w in ("raw", "engine", "neither", "unclear")}
+                tally = {w: sum(1 for d in o.decisions if d.get("wrong_side") == w) for w in ("raw", "engine", "neither", "unclear", "unverifiable", "unverified")}
                 rounds = f" in {o.rounds} rounds" if o.rounds > 1 else " once"
                 notes.append(f"Cross-check found {n} differences; RAW repaired{rounds} and judged {len(o.decisions)}: RAW wrong "
-                             f"{tally['raw']}, engine wrong {tally['engine']}, neither {tally['neither']}, unclear {tally['unclear']}.")
+                             f"{tally['raw']}, engine wrong {tally['engine']}, neither {tally['neither']}, unclear {tally['unclear']}, "
+                             f"source unreadable {tally['unverifiable']}, engine-side unverified {tally['unverified']}.")
+                if tally["unverified"]:
+                    notes.append(f"{tally['unverified']} differences rest on engine values with no calculator behind them "
+                                 "(unverified, engine-side): they were flagged and did not drive any change to the files.")
                 if o.unjudged:
                     notes.append(f"{len(o.unjudged)} differences have NO verdict: " + " | ".join(t[:120] for t in o.unjudged[:6])
                                  + (f" and {len(o.unjudged) - 6} more" if len(o.unjudged) > 6 else "") + ".")
@@ -389,6 +407,11 @@ def compose_final(summary: str, deliverables: list[str], o: Outcome) -> str:
     if o.guarded:
         notes.append(f"The repair guard put back {len(o.guarded)} edits that no verdict approved: "
                      + " | ".join(t[:120] for t in o.guarded[:4]) + (f" and {len(o.guarded) - 4} more" if len(o.guarded) > 4 else ""))
+    if o.register_rows:
+        notes.append("Registers as re-read from the delivered files: " + "; ".join(o.register_rows[:6])
+                     + ". Any other row count in this message is not what the files hold.")
+    if o.uncovered:
+        notes.append(f"{len(o.uncovered)} requirement sentences of the task had no item in the planner's register; code added them.")
     if o.open_issues:
         notes.append("Open findings from the harness's own checks: " + "; ".join(o.open_issues[:8]))
     if o.unverified:
@@ -444,6 +467,7 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
     deliverables = [remote.abspath(d) for d in plan.deliverables] or fallback_deliverables(remote, instruction)
     files, _dirs = split_deliverables(remote, deliverables)
     rels = [Mirror.local_rel(d) for d in files]
+    out.uncovered = list(plan.uncovered)
     brief = plan.brief() if out.plan_ok and mode != "alone" else ""
     steps = plan.work_steps()          # each step with the register items assigned to it
     debug_dump(log, "plan register", "\n".join(i.text() for i in plan.register))
@@ -485,7 +509,8 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
     def register_extra() -> list:
         key = tuple((r, (root / r).stat().st_size, int((root / r).stat().st_mtime)) for r in rels if (root / r).exists())
         if _reg_cache.get("key") != key:                              # the audit walks the data room: only when a file changed
-            _reg_cache["key"], _reg_cache["issues"] = key, register_issues(remote, files)
+            _reg_cache["key"] = key
+            _reg_cache["issues"], _reg_cache["summary"] = register_report(remote, files)
         return _reg_cache["issues"]
 
     critic = Critic(root, instruction, rels, inputs=input_names, extra=register_extra)
@@ -521,11 +546,15 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
                                 cmp=cur_cmp, round_no=rnd, input_names=input_names, extra=register_extra)
             if new_grade is None:
                 break
+            progressed = len(new_grade.blocking()) < len(blocking)      # a second round only if blocking findings strictly fell
             raw_grade, cur_cmp = new_grade, out.after
+            if not progressed:
+                break
 
     # ---- final deterministic review of what is delivered
     mirror.pull(files)
     out.open_issues = [i.line() for i in Critic.blocking(critic.review())]
+    out.register_rows = list(_reg_cache.get("summary") or [])
     if raw_grade is not None:
         out.unverified = unverified_quantities(out.raw.results, out.engine.results if out.engine else [],
                                                out.comparison, raw_grade)
@@ -561,6 +590,7 @@ def _repair(remote, client, tools, cfg, instruction, brief, deliverables, files,
     out.repaired, out.rounds = True, round_no
     items_now = cmp.items() if cmp is not None else []
     decisions, unjudged = complete_decisions(client, items_now, rep.decisions, user, cfg.effort_for("extract"), tally, log)
+    decisions = apply_unverified_policy(items_now, decisions)       # an unverified engine value never drives a repair
     seen = {d.get("quantity") for d in decisions}
     out.decisions = [d for d in out.decisions if d.get("quantity") not in seen] + decisions   # a later round overrides an earlier one
     out.unjudged = [it["text"] for it in unjudged]
