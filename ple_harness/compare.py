@@ -150,6 +150,19 @@ def convert(value: float, from_unit: str, to_unit: str) -> float | None:
     return None
 
 
+_PHYSICAL: dict[str, bool] = {}
+
+
+def _physical(u: str) -> bool:
+    """Is this a real unit (one the unit engine can parse)? "files", "count", "dimensionless", "ft NAVD88" are labels, not units."""
+    u = _unit(u)
+    if not u:
+        return False
+    if u not in _PHYSICAL:
+        _PHYSICAL[u] = "error" not in engine_call("unit_convert", {"value": 1.0, "from_unit": u, "to_unit": u})
+    return _PHYSICAL[u]
+
+
 def _number(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
@@ -189,6 +202,8 @@ def compare_values(table: str, e: Row, r: Row, rtol: float) -> Diff | None:
     (ev, eu), (rv, ru) = _num_unit(e), _num_unit(r)
     if ev is not None and rv is not None:
         conv = convert(rv, ru, eu)
+        if conv is None and not (_physical(eu) and _physical(ru)):
+            conv = rv                  # one side's "unit" is a label (a datum, a counting noun): the numbers are what to compare
         if conv is None:
             return Diff(table, "units", e.quantity, f"{ev} {eu}".strip(), f"{rv} {ru}".strip(),
                         "units cannot be converted into each other: someone has a unit slip or a different quantity")
