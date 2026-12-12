@@ -1,0 +1,71 @@
+"""Method cards for the library: which calculators to use, in what order."""
+from ..core import card
+
+card("cad_revision_coordination", "cad", "Check a drawing or schedule revision",
+     "A revised drawing set or schedule must be compared with the previous issue or coordinated across documents.",
+     ["Extract both revisions as rows and run schedule_diff on the tag or mark column.",
+      "Collect tags from drawings and schedule and run tag_crosscheck.",
+      "For DXF files run dxf_diff, then confirm every difference was requested and every requested change appears."],
+     ["schedule_diff", "tag_crosscheck", "dxf_diff"], ["a clean diff only covers what was extracted"],
+     ("revision", "drawing", "coordination", "schedule"))
+card("struct_connection_check", "structural", "Check a bolted steel connection",
+     "A bolted shear or gusset connection must be verified.",
+     ["Bolt forces: eccentric_bolt_group when the load line misses the bolt centroid.", "Bolt shear: bolt_shear_strength.",
+      "Plate: bolt_bearing_tearout per bolt, then steel_block_shear.", "Apply the task's resistance factor and compare with capacity_margin."],
+     ["eccentric_bolt_group", "bolt_shear_strength", "bolt_bearing_tearout", "steel_block_shear", "capacity_margin"],
+     ["the library returns nominal strengths: apply phi or omega"], ("connection", "bolt", "gusset"))
+card("civil_foundation_stress", "civil", "Footing stress and settlement",
+     "Settlement or stress below a footing or pile must be checked.",
+     ["Stress increase at depth: stress_2to1 or boussinesq_point_load.", "Existing stress: effective_stress.",
+      "Settlement: consolidation_settlement or immediate_settlement.", "Deep option: pile_axial_capacity."],
+     ["stress_2to1", "boussinesq_point_load", "effective_stress", "consolidation_settlement", "immediate_settlement",
+      "pile_axial_capacity"], ["soil parameters come from the task's boring logs"], ("footing", "settlement", "pile"))
+card("elec_short_circuit_per_unit", "electrical", "Fault level through a network (per unit)",
+     "Several impedances in series between source and fault.",
+     ["Put every impedance on one MVA base with per_unit_change_base.", "Add them to the fault point.",
+      "Fault current: per_unit_fault.", "Compare with equipment rating using capacity_margin."],
+     ["per_unit_change_base", "per_unit_fault", "capacity_margin"], ["include motor contribution if the task asks"],
+     ("fault", "per unit", "short circuit"))
+card("cfd_resolution_review", "mechanical", "Review the mesh resolution of a fire or plume CFD result",
+     "A peer review asks whether the mesh resolves the plume and whether the resolved-energy figure is trustworthy.",
+     ["Plume length scale from the SITE's ambient density, temperature and heat release: fire_characteristic_diameter.",
+      "Resolution index and the cell size the standard's band needs: plume_resolution_index.",
+      "Resolved energy over the SAME region the index describes: les_resolved_fraction.",
+      "If several meshes exist: grid_convergence_index. Small scales: kolmogorov_scale."],
+     ["fire_characteristic_diameter", "plume_resolution_index", "les_resolved_fraction", "grid_convergence_index", "kolmogorov_scale"],
+     ["sea-level 20 C air is not a desert site: hot, high air raises D*", "state which mesh the figure rests on"],
+     ("les", "mesh resolution", "plume", "resolved energy", "peer review"))
+card("cfd_transient_planning", "mechanical", "Plan or judge a transient fire solve",
+     "A steady run will not converge, or a transient run needs a time-control block and a cost projection.",
+     ["Expected oscillation: plume_puffing_frequency; compare the run's plateau with percent_difference_ratio.",
+      "Time step from the Courant limit: courant_timestep (and courant_number to check a given dt).",
+      "Cost of a case: solver_wallclock with the Courant-limited dt, then multiply by the case matrix."],
+     ["plume_puffing_frequency", "percent_difference_ratio", "courant_timestep", "courant_number", "solver_wallclock"],
+     ["a residual plateau at the puffing frequency means no steady solution exists", "a projection built on an unreachable dt is optimistic"],
+     ("transient", "steady", "convergence", "time step", "wall clock", "fire"))
+card("civil_foundation_strategy", "civil", "Spread footing versus ground improvement strategy",
+     "Foundations on a pad must be sized, frost-protected and possibly improved with aggregate piers, at least cost.",
+     ["Bearing elevation from frost: frost_depth_stefan or the task's own method.",
+      "Bearing and settlement per footing: bearing_capacity, immediate_settlement, consolidation_settlement, spread_footing_pressure.",
+      "Improvement: aggregate_pier_composite for replacement ratio, stress split and modulus, then re-run settlement.",
+      "Sweep the footing width on the task's grid in a script (the calculators are importable) and price both alternatives."],
+     ["frost_depth_stefan", "bearing_capacity", "spread_footing_pressure", "immediate_settlement", "aggregate_pier_composite"],
+     ["the grader re-derives the physics: show every limit and cite the clause you used", "never cite superseded criteria as live"],
+     ("foundation", "footing", "aggregate pier", "frost", "settlement", "ground improvement"))
+card("civil_fill_acceptance", "civil", "Accept or reject placed fill from field density tests",
+     "Compaction test results must be judged against an earthwork specification and the record must support it.",
+     ["Find the governing Proctor (method, MDD, optimum) for THIS fill in the record, not a generic one.",
+      "Judge every test: compaction_test_summary (percent compaction and moisture window).",
+      "Then judge the testing itself: test method and calibration, frequency, locations and lifts, retests of failures."],
+     ["compaction_test_summary", "relative_compaction"],
+     ["passing numbers on a missing or wrong reference are not acceptance", "say what must be in hand before building on the fill"],
+     ("compaction", "fill", "field density", "acceptance"))
+card("site_layout_noise_routing", "cad", "Site layout: noise, setbacks, road and cable lengths",
+     "Buildings, equipment and roads must be placed against exclusion zones, noise limits and length objectives.",
+     ["Keep-outs: point_in_polygon and point_to_polygon_distance (inflate polygons for buffers).",
+      "Noise at each receiver: noise_point_sources with berms and buildings as blockers.",
+      "Road length around wetlands: shortest_path_obstacles; cable network: euclidean_mst (cables may cross wetlands)."],
+     ["point_in_polygon", "point_to_polygon_distance", "noise_point_sources", "shortest_path_obstacles", "euclidean_mst"],
+     ["the binding numbers are in the prose brief, not the schedule headers", "check every requirement after each move"],
+     ("site", "noise", "setback", "road", "wetland", "campus", "ifc"))
+
