@@ -105,7 +105,7 @@ def test_failure_entries_are_unique_and_never_name_a_task():
 
 # ------------------------------------------------------------------ worked examples
 @pytest.mark.parametrize("example", [e for exs in EXAMPLES.values() for e in exs], ids=lambda e: e.calc)
-def test_every_example_reproduces_its_expected_result(example):
+def test_every_example_reproduces_its_expected_result(example, sample_files):
     assert example.calc in REGISTRY
     res = call(example.calc, example.args)
     assert "error" not in res, res
@@ -120,7 +120,9 @@ def test_examples_come_back_with_search_results_and_details():
     found = search("three phase motor current")
     assert "worked examples for the best matches" in found and 'args_json={"p_w": 75000' in found
     assert "worked example:" in describe("manning_full_pipe") and "watch:" in describe("manning_full_pipe")
-    assert "worked example" not in describe("fault_current_point_to_point")     # no example yet: nothing invented
+    with pytest.MonkeyPatch.context() as mp:
+        mp.delitem(EXAMPLES, "fault_current_point_to_point")
+        assert "worked example" not in describe("fault_current_point_to_point")     # no example: nothing invented
 
 
 # ------------------------------------------------------------------ quotes, excerpts, plausibility flags, mismatch log

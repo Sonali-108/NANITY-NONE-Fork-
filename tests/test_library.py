@@ -58,8 +58,8 @@ def test_plain_questions_find_them():
     assert "continuous_beam" in search("continuous beam support moment")
 
 
-def test_every_library_calculator_has_a_worked_example():
-    missing = [n for n, c in REGISTRY.items() if ".library." in c.fn.__module__ and n != "dxf_diff" and n not in EXAMPLES]
+def test_every_calculator_has_a_worked_example():
+    missing = [n for n in REGISTRY if n not in EXAMPLES]
     assert not missing
 
 

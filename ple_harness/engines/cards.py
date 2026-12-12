@@ -170,8 +170,10 @@ card("civil_retaining_shoring", "civil", "Retaining walls and excavation support
      ["Pressures: rankine_earth_pressure (active, passive, surcharge, cohesion).",
       "Wall stability: wall_stability with the resultants about the toe; check eccentricity within B/6 and the required factors of safety.",
       "Braced cuts in sand: peck_apparent_pressure_sand; add water pressure from effective_stress.",
+      "Sheet pile walls in dry sand: cantilever_wall_embedment (no support) or anchored_wall_embedment (one tie).",
       "Margins: capacity_margin."],
-     ["rankine_earth_pressure", "wall_stability", "peck_apparent_pressure_sand", "effective_stress", "capacity_margin"],
+     ["rankine_earth_pressure", "wall_stability", "peck_apparent_pressure_sand", "cantilever_wall_embedment",
+      "anchored_wall_embedment", "effective_stress", "capacity_margin"],
      ["include hydrostatic pressure when a water table is above the base", "ignore passive resistance in the top frost zone unless the task says otherwise"],
      ("retaining wall", "shoring", "excavation", "earth pressure", "braced cut", "sheet pile"))
 card("civil_grading_earthwork", "civil", "Site grading and quantities",

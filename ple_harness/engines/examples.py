@@ -26,7 +26,8 @@ class Example:
     rtol: float = 0.001          # how closely the test holds the calculator to `expect`
 
     def render(self) -> str:
-        shown = f"{self.expect:.6g} {self.unit}".strip()
+        number = isinstance(self.expect, (int, float)) and not isinstance(self.expect, bool)
+        shown = f"{format(self.expect, '.6g') if number else self.expect} {self.unit}".strip()
         lines = [f"worked example: {self.problem}",
                  f"  engine_call(name=\"{self.calc}\", args_json={json.dumps(self.args)}) -> {shown}"]
         if self.outputs:

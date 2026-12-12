@@ -74,6 +74,25 @@ formula("yplus_cell_height", D, "First-cell height for a target y+", "y = y+ nu 
         ("10 m/s over 1 m, y+ = 1", {"u_ms": 10, "length_m": 1.0, "y_plus": 1}, 3.36731e-5, "Re = 6.667e5, cf = 0.00397, u_tau = 0.4455 m/s, y = 1.5e-5 / 0.4455"),
         "an estimate: check against the solver's own y+ output")
 
+formula("richardson_extrapolation", D, "Richardson extrapolation from two meshes",
+        "f_ext = f_fine + (f_fine - f_coarse) / (r^p - 1); GCI = Fs |(f_coarse - f_fine) / f_fine| / (r^p - 1)",
+        [A("f_fine", "any", "result on the finer mesh or step"), A("f_coarse", "any", "result on the coarser one"),
+         P("r", "-", "refinement ratio, > 1", 2.0), P("order", "-", "ASSUMED order of accuracy", 2.0),
+         P("safety", "-", "safety factor Fs (3.0 for two meshes)", 3.0)], "any", "Richardson (1911); Roache (1998)",
+        "richardson, extrapolation, two grids, two meshes, assumed order, discretisation error, step halving",
+        lambda f_fine, f_coarse, r, order, safety: _richardson(f_fine, f_coarse, r, order, safety),
+        ("Trapezoid-rule integral of x^2 over 0..1: 0.34375 with h = 1/4, 0.375 with h = 1/2",
+         {"f_fine": 0.34375, "f_coarse": 0.375}, 0.3333333, "0.34375 - 0.03125 / 3 = 1/3"),
+        "the order is assumed, not observed: with three meshes use grid_convergence_index")
+
+
+def _richardson(f_fine, f_coarse, r, order, safety):
+    need(r > 1, "r must exceed 1")
+    rp1 = r ** order - 1
+    value = f_fine + (f_fine - f_coarse) / rp1
+    gci = None if f_fine == 0 else safety * abs((f_coarse - f_fine) / f_fine) / rp1 * 100
+    return value, {"error_estimate_fine": f_fine - value, "gci_fine_pct": gci}
+
 
 from ..core import I, R, calc   # noqa: E402
 
