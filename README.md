@@ -134,6 +134,17 @@ python scripts/presubmit.py        # fails on DEBUG_* variables, model_base_url,
 Set `model_api` back to `google-cloud/<id>`, remove the `DEBUG_*` lines, check that git authorship contains no personal
 address you do not want public, and commit.
 
+## Submission checklist
+
+`artifacts/` is not committed: it must come from a real kit run, so generate it, never hand-write it.
+
+1. `python -m pytest -q` (502 pass, 1 skipped without `ezdxf`).
+2. `git checkout ple_harness/llm.py ple_harness/tools.py` if `add_log.py` was ever run.
+3. Run the dev tasks with the kit (`eval/run.py`) and unpack its output into `artifacts/` at the repo root.
+4. `uv run python -m kit validate`, `kit check` and `kit artifacts`, run from the kit checkout against this repo.
+5. `python scripts/presubmit.py` and `python check_submission.py artifacts/`.
+6. Make the repo public (or install the `ple-submission` GitHub App), then submit the Kaggle Writeup with the commit SHA.
+
 ## Transcript logging (debugging only)
 
 `python add_log.py`, run from the repo root, appends a logger to `ple_harness/llm.py` and `ple_harness/tools.py`. It writes
