@@ -149,7 +149,7 @@ def test_full_pipeline_over_websocket_engine_first_raw_blind_then_one_repair(tmp
     client = ScriptedClient(
         plan=[R(calls=[("bash", {"command": "cat brief.txt"})]), R(json.dumps(plan))],
         engine=[R(calls=[("bash", {"command": "cat brief.txt"})]),
-                R(tables([length_row(2.5, **src)], [length_row(2.5, basis="hand: read from the brief")]))],
+                R(tables([length_row(2.5, **src)], [length_row(2.5, basis="beam_formulas")]))],
         checklist=[R(json.dumps({"items": [{"id": "C1", "text": "length is 2.5 m", "hard": True, "verifier": VERIFIER,
                                             "quantities": ["beam length"]}]}))],
         raw=[R(calls=[("write_file", {"path": str(report), "content": "length=1.0"})]),
