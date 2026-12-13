@@ -57,6 +57,17 @@ class Kaggle:
 
 
 # ---------------------------------------------------------------- local proxy
+def sanitize_messages(body):
+    """The Kaggle gpt-oss backend converts messages to harmony tokens and calls content.strip(): a null content
+    (a tool-call-only assistant turn) fails there with HTTP 400. Send "" instead. Returns how many were fixed."""
+    n = 0
+    for m in body.get("messages") or []:
+        if isinstance(m, dict) and m.get("content") is None:
+            m["content"] = ""
+            n += 1
+    return n
+
+
 class Proxy:
     def __init__(self, kg, key, port):
         self.kg, self.key, self.port = kg, key, port
@@ -103,6 +114,7 @@ class Proxy:
         names = self.names.get(model) or ([model] if "/" in model else [model, f"google/{model}"])
         renewed = trimmed = False
         tried = 0
+        sanitize_messages(body)
         while True:
             body["model"] = names[tried]
             url, token = self.kg.credentials()
