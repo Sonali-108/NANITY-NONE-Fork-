@@ -292,8 +292,9 @@ def doctor(a, kg):
             "parameters": {"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}},
                            "required": ["a", "b"]}}}
     msgs = [{"role": "user", "content": "Use the add tool to add 2 and 3."}]
-    body = {"model": a.model, "messages": msgs, "tools": [tool], "reasoning_effort": "high",
-            "max_completion_tokens": 2000}
+    body = {"model": a.model, "messages": msgs, "tools": [tool], "max_completion_tokens": a.max_tokens}
+    if a.effort.lower() not in ("", "none", "off"):
+        body["reasoning_effort"] = a.effort
     code, data, _ = proxy.forward(dict(body))
     if code != 200:
         sys.exit(f"FAIL: {a.model} returned HTTP {code}. Is it in your Kaggle model list? {data[:400]!r}")
@@ -327,6 +328,8 @@ def main():
     p.add_argument("--trace", action="store_true", help="DEBUG_TRACE=1 in the run copy")
     p.add_argument("--fresh", action="store_true", help="forget earlier results")
     p.add_argument("--port", type=int, default=4000)
+    p.add_argument("--effort", default="medium", help="doctor only: reasoning_effort for the test call (none = omit)")
+    p.add_argument("--max-tokens", type=int, default=8000, help="doctor only: output token limit for the test call")
     a = p.parse_args()
     a.repo, a.kit = a.repo.expanduser().resolve(), a.kit.expanduser().resolve()
     if a.cmd == "status":
