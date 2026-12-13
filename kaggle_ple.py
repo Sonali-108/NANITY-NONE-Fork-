@@ -62,6 +62,7 @@ class Proxy:
         self.kg, self.key, self.port = kg, key, port
         self.exhausted = False
         self.usage = [0, 0, 0]          # requests, input tokens, output tokens
+        self.names = {}                 # requested model -> the name the Kaggle proxy accepted
         proxy = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -98,21 +99,28 @@ class Proxy:
 
     def forward(self, body):
         model = body.get("model", "").removesuffix("-judge")
-        body["model"] = model if "/" in model else f"google/{model}"
+        # names without a provider are tried as given first, then with "google/" (remembered once one works)
+        names = self.names.get(model) or ([model] if "/" in model else [model, f"google/{model}"])
         renewed = trimmed = False
+        tried = 0
         while True:
+            body["model"] = names[tried]
             url, token = self.kg.credentials()
-            req = urllib.request.Request(f"{url}/chat/completions", data=json.dumps(body).encode(), method="POST",
+            req = urllib.request.Request(f"{url}/openapi/v1/chat/completions", data=json.dumps(body).encode(), method="POST",
                                          headers={"Authorization": f"Bearer {token}",
                                                   "Content-Type": "application/json"})
             try:
                 with urllib.request.urlopen(req, timeout=1750) as r:
                     data, ctype = r.read(), r.headers.get("Content-Type", "application/json")
                 self.count(data)
+                self.names[model] = [body["model"]]
                 return 200, data, ctype
             except urllib.error.HTTPError as e:
                 data = e.read()
                 text = data.decode("utf-8", "ignore")
+                if e.code == 404 and "not found" in text.lower() and tried + 1 < len(names):
+                    tried += 1
+                    continue
                 if e.code == 401 and not renewed:
                     renewed = True
                     self.kg.credentials(force=True)
