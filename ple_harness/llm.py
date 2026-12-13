@@ -181,7 +181,9 @@ class LLMClient:
         msgs: list[dict] = [{"role": "system", "content": system}]
         for m in messages:
             if m["role"] == "assistant":
-                d: dict = {"role": "assistant", "content": m.get("content") or None}
+                # "" not None: a tool-call-only turn is legal with null content in the OpenAI spec, but harmony-based
+                # backends (gpt-oss behind the Kaggle proxy) call content.strip() and fail with HTTP 400.
+                d: dict = {"role": "assistant", "content": m.get("content") or ""}
                 if m.get("tool_calls"):
                     d["tool_calls"] = []
                     for i, c in enumerate(m["tool_calls"]):
@@ -196,9 +198,9 @@ class LLMClient:
                         d["tool_calls"].append(tc)
                 msgs.append(d)
             elif m["role"] == "tool":
-                msgs.append({"role": "tool", "tool_call_id": m["tool_call_id"], "content": m["content"]})
+                msgs.append({"role": "tool", "tool_call_id": m["tool_call_id"], "content": m.get("content") or ""})
             else:
-                msgs.append({"role": "user", "content": m["content"]})
+                msgs.append({"role": "user", "content": m.get("content") or ""})
         body: dict = {"model": self.model, "messages": msgs}
         if tools:
             body["tools"] = [{"type": "function", "function": {
