@@ -57,6 +57,75 @@ def pipeline_mode(log=lambda m: None) -> str:
     return mode
 
 
+ABS_FILE = re.compile(r"(?<![\w./-])(/[\w][\w\-./]*\.(?:xlsx|xlsm|csv|json|md|txt|pdf|dxf|docx|pptx|zip|py|png|svg|stl|ifc|dwg))\b", re.I)
+
+
+def snap_deliverables(planned: list[str], instruction: str) -> list[str]:
+    """The planner writes the output paths, and a weak model gets them wrong: a doubled folder (filesystem/filesystem/...),
+    a missing root (/output instead of /workspace/output). When the task text itself names an absolute path with the same
+    file name, that path is the right one. Only an unambiguous match is used; everything else is left as the planner wrote it."""
+    stated = list(dict.fromkeys(ABS_FILE.findall(instruction)))
+    out = []
+    for p in planned:
+        if p in stated or p.endswith("/"):
+            out.append(p)
+            continue
+        same = [a for a in stated if Path(a).name == Path(p).name]
+        if len(same) > 1:                           # several candidates: keep the one sharing the longest path tail
+            tail = lambda a: len(os.path.commonprefix([a[::-1], p[::-1]]))
+            best = max(tail(a) for a in same)
+            same = [a for a in same if tail(a) == best]
+        out.append(same[0] if len(same) == 1 else p)
+    return list(dict.fromkeys(out))
+
+
+STATED_OUTPUT = re.compile(r"(?:deliverables?|submission)\b[^\n`]{0,100}?`?(/[\w][\w\-./]*\.(?:xlsx|xlsm|csv|json|md|txt|pdf|dxf|docx|pptx|zip|py|png|svg|stl|ifc|dwg))\b", re.I)
+
+
+def stated_outputs(instruction: str) -> list[str]:
+    """Output paths the task text names right after the word deliverable or submission. The planner can lose the archive and
+    list its members instead; then nothing checks for the file the grader reads. These are always required."""
+    return list(dict.fromkeys(STATED_OUTPUT.findall(instruction)))
+
+
+PACK_MISSING = r"""import os, sys, zipfile
+z, folder, names = sys.argv[1], sys.argv[2], set(sys.argv[3:])
+if os.path.exists(z) and os.path.getsize(z) > 0:
+    try:
+        with zipfile.ZipFile(z) as f:
+            f.testzip()
+        print("exists"); sys.exit()
+    except Exception:
+        pass
+base = os.path.basename(z)
+members = [n for n in sorted(os.listdir(folder)) if n in names and n != base
+           and os.path.isfile(os.path.join(folder, n)) and os.path.getsize(os.path.join(folder, n)) > 0]
+if not members:
+    print("nothing to pack"); sys.exit()
+with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as f:
+    for n in members:
+        f.write(os.path.join(folder, n), n)
+print("packed " + ", ".join(members))
+"""
+
+
+def ensure_archives(remote: Remote, deliverables: list[str], instruction: str) -> list[str]:
+    """A required .zip that is missing or unreadable when the run ends scores nothing. Pack the files the model did write
+    (non-empty, named in the task, sitting beside the archive) so that something gradable is on disk. It never invents
+    content and never touches a valid archive; whatever the model left out stays a finding for the final review."""
+    names = sorted({Path(m.group(0)).name for m in OUTPUT_FILE.finditer(instruction)})
+    msgs = []
+    for z in deliverables:
+        if not z.lower().endswith(".zip"):
+            continue
+        script = remote.abspath("/tmp/ple_pack_missing.py")
+        remote.write(script, PACK_MISSING)
+        cmd = "python3 " + " ".join(shlex.quote(a) for a in [script, z, os.path.dirname(z), *names])
+        code, text, _ = remote.exec(cmd, 60)
+        msgs.append(f"{Path(z).name}: " + (text.strip().splitlines() or [f"exit {code}"])[-1])
+    return msgs
+
+
 def split_deliverables(remote: Remote, paths: list[str]) -> tuple[list[str], list[str]]:
     """(files, directories). Some tasks deliver a whole folder (a trailing '/', or a folder that already
     exists). Folders are never mirrored or required by the local manifest check: they stay in the task
@@ -469,7 +538,9 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
             log("Planner failed after all attempts: doing the task in one step without a plan")
     if plan is None:
         plan = single_step_plan(instruction)
-    deliverables = [remote.abspath(d) for d in plan.deliverables] or fallback_deliverables(remote, instruction)
+    planned = snap_deliverables(plan.deliverables, instruction)
+    planned += [p for p in stated_outputs(instruction) if p not in planned]
+    deliverables = [remote.abspath(d) for d in planned] or fallback_deliverables(remote, instruction)
     files, _dirs = split_deliverables(remote, deliverables)
     rels = [Mirror.local_rel(d) for d in files]
     out.uncovered = list(plan.uncovered)
@@ -503,10 +574,21 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
         found = retrieve(step)
         return raw_env + ("\n\nKNOWN FAILURE MODES FOR THIS STEP\n" + render_failures(found) if found else "")
 
+    def safety_net() -> None:
+        try:
+            for msg in ensure_archives(remote, deliverables, instruction):
+                log("safety net: " + msg)
+        except remote.fatal:
+            raise
+        except Exception as e:
+            log(f"safety net failed: {e}"[:300])
+        mirror.pull(files)
+
     out.raw = run_division("RAW division", client, raw_tools, RAW_STEP_SYSTEM, instruction, brief, steps,
                            cfg.effort_for("design"), tally=tally, time_left=budgeted(usable_left, RAW_SHARE), trace=trace,
                            log=log, extra_for_step=failures_for, after_step=after_step)
     mirror.pull(files)
+    safety_net()
 
     # ---- compare, grade, repair
     _reg_cache: dict = {}
@@ -557,6 +639,7 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
                 break
 
     # ---- final deterministic review of what is delivered
+    safety_net()
     mirror.pull(files)
     out.open_issues = [i.line() for i in Critic.blocking(critic.review())]
     out.register_rows = list(_reg_cache.get("summary") or [])

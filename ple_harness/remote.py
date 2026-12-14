@@ -21,6 +21,7 @@ from .engines.tools import ENGINE_TOOL_NAMES, EngineTools
 from .params import ParamStore
 from .tools import arg_error, guard_binary, read_as_text
 
+EMPTY_OK = {"__init__.py", ".gitkeep", ".keep"}      # files that are meant to be empty
 REMOTE_PARAMS = "/tmp/ple_params.json"
 MAX_RESULT_CHARS = 20_000
 SMALL_FILE = 256 * 1024
@@ -292,6 +293,10 @@ class RemoteToolbox:
         return clip(read_as_text(raw, path, start, end))
 
     def _write(self, path: str, content: str) -> str:
+        if not content and Path(path).name not in EMPTY_OK:
+            # A cut-off tool call arrives with no content. Writing it would wipe a good file and report success.
+            return (f"ERROR: refused: content is empty, so {path} was not written (an existing file is untouched). "
+                    "Send the full content again; for a binary file such as xlsx, build it in a script with bash instead.")
         size = self.remote.write(path, content)
         tail = self._pull_params() if self.remote.abspath(path) == REMOTE_PARAMS else ""
         return f"wrote {size} bytes to {path}" + tail
