@@ -126,6 +126,29 @@ def ensure_archives(remote: Remote, deliverables: list[str], instruction: str) -
     return msgs
 
 
+RESCUE_ROUNDS = int(os.environ.get("PLE_RESCUE_ROUNDS", "2"))
+
+
+def missing_files(remote: Remote, deliverables: list[str]) -> list[str]:
+    """The required files that do not exist or are empty. A run that ends without them scores nothing."""
+    out = []
+    for d in deliverables:
+        if d.endswith("/"):                               # a deliverable folder is checked elsewhere, not as a file
+            continue
+        code, _, _ = remote.exec("test -s " + shlex.quote(d), 30)
+        if code != 0:
+            out.append(d)
+    return out
+
+
+def rescue_message(missing: list[str]) -> str:
+    return ("RESCUE STEP. These required files do not exist yet, and a run that ends without them scores 0: "
+            + ", ".join(missing) + ". Write them now from what the earlier steps established and from the project "
+            "documents. An imperfect but complete first version earns partial credit; a missing or empty file earns nothing. "
+            "Create each file with a script, check that it exists and is not empty, and if a .zip is required, put the other "
+            "required files into it. Do not re-read documents you have already read.")
+
+
 def split_deliverables(remote: Remote, paths: list[str]) -> tuple[list[str], list[str]]:
     """(files, directories). Some tasks deliver a whole folder (a trailing '/', or a folder that already
     exists). Folders are never mirrored or required by the local manifest check: they stay in the task
@@ -588,6 +611,24 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
                            cfg.effort_for("design"), tally=tally, time_left=budgeted(usable_left, RAW_SHARE), trace=trace,
                            log=log, extra_for_step=failures_for, after_step=after_step)
     mirror.pull(files)
+    for k in range(RESCUE_ROUNDS):                        # a model that gave up step by step still has to leave the files
+        try:
+            missing = missing_files(remote, deliverables)
+        except remote.fatal:
+            raise
+        except Exception:
+            break
+        left = usable_left()
+        if not missing or (left is not None and left < STOP_MARGIN_SEC + 120):
+            break
+        log(f"rescue round {k + 1}: {len(missing)} required file(s) still missing")
+        from .tables import merge_rows
+        r = run_division("RAW rescue", client, raw_tools, RAW_STEP_SYSTEM, instruction, brief, [rescue_message(missing)],
+                         cfg.effort_for("design"), tally=tally, time_left=usable_left, trace=trace, log=log,
+                         extra_for_step=failures_for, after_step=after_step)
+        out.raw.inputs, out.raw.results = merge_rows(out.raw.inputs, r.inputs), merge_rows(out.raw.results, r.results)
+        out.raw.notes += r.notes
+        mirror.pull(files)
     safety_net()
 
     # ---- compare, grade, repair
