@@ -24,3 +24,24 @@ def test_rescue_message_names_every_file_and_asks_for_a_partial_version():
     m = rescue_message(["/o/a.xlsx", "/o/submission.zip"])
     assert "/o/a.xlsx" in m and "/o/submission.zip" in m
     assert "partial credit" in m and "scores 0" in m and "Start with a tool call" in m
+
+
+from ple_harness.entry import file_hashes
+
+
+def test_an_unreplaced_stub_counts_as_missing_until_it_is_overwritten(tmp_path):
+    stub = tmp_path / "solution.py"
+    stub.write_text("# TODO: replace me\n")
+    r = _Writable(tmp_path)
+    base = file_hashes(r, [str(stub)])
+    assert list(base) == [str(stub)]
+    assert missing_files(r, [str(stub)], base) == [str(stub)]          # exists, non-empty, but still the stub
+    stub.write_text("print('real work')\n")
+    assert missing_files(r, [str(stub)], base) == []
+    assert missing_files(r, [str(stub)]) == []                          # without a baseline: the old behaviour
+
+
+def test_the_rescue_message_calls_out_a_stub():
+    m = rescue_message(["/o/solution.py", "/o/b.json"], stubs=("/o/solution.py",))
+    assert "unmodified stub" in m and "/o/solution.py" in m
+    assert "unmodified stub" not in rescue_message(["/o/b.json"])

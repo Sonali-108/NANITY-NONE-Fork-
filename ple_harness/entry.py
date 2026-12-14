@@ -129,14 +129,36 @@ def ensure_archives(remote: Remote, deliverables: list[str], instruction: str) -
 RESCUE_ROUNDS = int(os.environ.get("PLE_RESCUE_ROUNDS", "2"))
 
 
-def missing_files(remote: Remote, deliverables: list[str]) -> list[str]:
-    """The required files that do not exist or are empty. A run that ends without them scores nothing."""
+def file_hashes(remote: Remote, paths: list[str]) -> dict[str, str]:
+    """sha256 of each existing file at the start of the run. Some tasks ship a stub where the deliverable goes."""
+    files = [p for p in paths if not p.endswith("/")]
+    if not files:
+        return {}
+    try:
+        _, text, _ = remote.exec("sha256sum -- " + " ".join(shlex.quote(p) for p in files) + " 2>/dev/null", 60)
+    except remote.fatal:
+        raise
+    except Exception:
+        return {}
+    out = {}
+    for line in text.splitlines():
+        h, _, path = line.partition("  ")
+        if len(h) == 64 and path:
+            out[path.strip()] = h
+    return out
+
+
+def missing_files(remote: Remote, deliverables: list[str], baseline: dict[str, str] | None = None) -> list[str]:
+    """The required files that do not exist, are empty, or are still the stub the task started with. A run that ends
+    like that scores nothing."""
+    baseline = baseline or {}
+    now = file_hashes(remote, [d for d in deliverables if d in baseline]) if baseline else {}
     out = []
     for d in deliverables:
         if d.endswith("/"):                               # a deliverable folder is checked elsewhere, not as a file
             continue
         code, _, _ = remote.exec("test -s " + shlex.quote(d), 30)
-        if code != 0:
+        if code != 0 or (d in baseline and now.get(d) == baseline[d]):
             out.append(d)
     return out
 
@@ -147,11 +169,15 @@ RESCUE_SYSTEM = ("You are an engineer finishing a deliverable package, and you w
                  "text only after the files exist.")
 
 
-def rescue_message(missing: list[str], previous: str = "") -> str:
+def rescue_message(missing: list[str], previous: str = "", stubs: tuple[str, ...] = ()) -> str:
     msg = ("These required files do not exist yet, and a run that ends without them scores 0: " + ", ".join(missing)
            + ". Write them now from what the project documents and templates give you. An imperfect but complete first "
            "version earns partial credit; a missing or empty file earns nothing. Create each file with a script, check that it "
            "exists and is not empty, and if a .zip is required, put the other required files into it. Start with a tool call.")
+    kept = [m for m in missing if m in stubs]
+    if kept:
+        msg += ("\n\nThese already exist, but only as the unmodified stub the task started with, and the grader rejects a stub "
+                "that was never replaced: " + ", ".join(kept) + ". Overwrite them with your real content.")
     if previous.strip():
         msg += ("\n\nYour previous attempt ended with this reply and the files still do not exist, so do not answer in text "
                 "again before they do:\n" + previous.strip()[:600])
@@ -616,6 +642,8 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
             log(f"safety net failed: {e}"[:300])
         mirror.pull(files)
 
+    baseline = file_hashes(remote, deliverables)          # files that exist before any work: stubs the task ships
+
     out.raw = run_division("RAW division", client, raw_tools, RAW_STEP_SYSTEM, instruction, brief, steps,
                            cfg.effort_for("design"), tally=tally, time_left=budgeted(usable_left, RAW_SHARE), trace=trace,
                            log=log, extra_for_step=failures_for, after_step=after_step)
@@ -623,7 +651,7 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
     previous = ""
     for k in range(RESCUE_ROUNDS):                        # a model that gave up step by step still has to leave the files
         try:
-            missing = missing_files(remote, deliverables)
+            missing = missing_files(remote, deliverables, baseline)
         except remote.fatal:
             raise
         except Exception:
@@ -632,7 +660,7 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
         if not missing or (left is not None and left < STOP_MARGIN_SEC + 120):
             break
         log(f"rescue round {k + 1}: {len(missing)} required file(s) still missing")
-        user = f"TASK\n\n{instruction}\n\n" + (f"BRIEF\n\n{brief}\n\n" if brief else "") + rescue_message(missing, previous)
+        user = f"TASK\n\n{instruction}\n\n" + (f"BRIEF\n\n{brief}\n\n" if brief else "") + rescue_message(missing, previous, tuple(baseline))
         try:
             res = run_step(client, raw_tools, RESCUE_SYSTEM, user, cfg.effort_for("design"), max_turns=40,
                            time_left=usable_left, trace=trace)
