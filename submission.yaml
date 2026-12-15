@@ -1,5 +1,5 @@
 name: nanity-ple
-model_api: google-cloud/gemma-4-26b       # local run on your own server: openai-compatible/<served-name>, see README
+model_api: google-cloud/gemini-4-neon
 install: >-
   uv venv --python 3.12 /opt/harness/venv
   && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
