@@ -79,7 +79,7 @@ def snap_deliverables(planned: list[str], instruction: str) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-STATED_OUTPUT = re.compile(r"(?:deliverables?|submission)\b[^\n`]{0,100}?`?(/[\w][\w\-./]*\.(?:xlsx|xlsm|csv|json|md|txt|pdf|dxf|docx|pptx|zip|py|png|svg|stl|ifc|dwg))\b", re.I)
+STATED_OUTPUT = re.compile(r"(?:deliverables?|submission)\b[^\n`]{0,100}?`?((?<![\w.\-])/[\w][\w\-./]*\.(?:xlsx|xlsm|csv|json|md|txt|pdf|dxf|docx|pptx|zip|py|png|svg|stl|ifc|dwg))\b", re.I)
 
 
 def stated_outputs(instruction: str) -> list[str]:
@@ -124,6 +124,85 @@ def ensure_archives(remote: Remote, deliverables: list[str], instruction: str) -
         code, text, _ = remote.exec(cmd, 60)
         msgs.append(f"{Path(z).name}: " + (text.strip().splitlines() or [f"exit {code}"])[-1])
     return msgs
+
+
+
+WRONG_ROOTS = ("workspace",)       # roots a planner invents; the task container's real folder is remote.workdir
+
+
+def list_existing_files(remote: Remote, limit: int = 3000) -> set[str]:
+    """Absolute paths of the files that exist in the task folder before any work: inputs and the stubs the task ships."""
+    try:
+        _, out, _ = remote.exec(f"find {shlex.quote(remote.workdir)} -maxdepth 5 -type f 2>/dev/null | head -{int(limit)}", 30)
+    except remote.fatal:
+        raise
+    except Exception:
+        return set()
+    return {line.strip() for line in out.splitlines() if line.strip()}
+
+
+def _existing_dirs(remote: Remote, paths: list[str]) -> set[str]:
+    cmd = "for p in " + " ".join(shlex.quote(p) for p in paths) + '; do [ -d "$p" ] && printf "%s\\n" "$p"; done; true'
+    try:
+        return {line.strip() for line in remote.exec(cmd, 30)[1].splitlines() if line.strip()}
+    except remote.fatal:
+        raise
+    except Exception:
+        return set()
+
+
+def resolve_deliverables(remote: Remote, paths: list[str], existing: set[str] | None = None) -> tuple[list[str], dict[str, list[str]]]:
+    """Put every deliverable path where the grader reads it. A planner (or a task text written for another layout) names
+    /workspace/submission/model.ifc while the task container keeps its files, and the stub it ships, under remote.workdir.
+    A path that does not exist is moved onto the existing file with the same path tail (a stub is the deliverable's real
+    place); one under an invented root such as /workspace is moved under the working folder. Paths that exist, or that the
+    task container really has the folder for, are left alone. Returns (paths, {real path: [wrong paths a model may still write]})."""
+    existing = list_existing_files(remote) if existing is None else existing
+    root = remote.workdir.rstrip("/")
+    absolute = [remote.abspath(p) for p in paths]
+    parents = _existing_dirs(remote, sorted({str(Path(a).parent) for a in absolute if not a.endswith("/")}))
+    out: list[str] = []
+    moves: dict[str, list[str]] = {}
+    for a in absolute:
+        hit = a
+        if not a.endswith("/") and a not in existing:
+            parts = Path(a).parts[1:]                                     # without the leading '/'
+            for k in range(len(parts)):                                   # longest tail first
+                tail = "/".join(parts[k:])
+                if k == 0:
+                    continue                                              # the whole path: it did not match above
+                found = [e for e in existing if e.endswith("/" + tail)]
+                if len(found) == 1 and (len(parts) - k >= 2 or str(Path(a).parent) not in parents or Path(a).parent == Path("/")):
+                    hit = found[0]
+                    break
+            if hit == a and parts and parts[0] in WRONG_ROOTS and str(Path(a).parent) not in parents:
+                hit = root + "/" + "/".join(parts[1:])
+        if hit != a:
+            moves.setdefault(hit, []).append(a)
+        out.append(hit)
+    return list(dict.fromkeys(out)), moves
+
+
+def relocate_strays(remote: Remote, moves: dict[str, list[str]], baseline: dict[str, str], log=lambda m: None) -> None:
+    """A model that still wrote to a path the task container does not grade: copy that file onto the real deliverable when
+    the real one is missing, empty or still the shipped stub. Never overwrites work that was written in the right place."""
+    for dest, srcs in moves.items():
+        for src in srcs:
+            try:
+                if remote.exec("test -s " + shlex.quote(src), 30)[0] != 0:
+                    continue
+                now = file_hashes(remote, [dest]).get(dest)
+                if now is not None and (dest not in baseline or now != baseline[dest]):
+                    continue                                              # real file holds the model's own work
+                if remote.exec("test -s " + shlex.quote(dest), 30)[0] == 0 and dest not in baseline:
+                    continue
+                cmd = f"mkdir -p {shlex.quote(str(Path(dest).parent))} && cp -- {shlex.quote(src)} {shlex.quote(dest)}"
+                code, text, _ = remote.exec(cmd, 60)
+                log(f"safety net: copied {src} -> {dest}" if code == 0 else f"safety net: copy {src} -> {dest} failed: {text}"[:300])
+            except remote.fatal:
+                raise
+            except Exception as e:
+                log(f"safety net: relocate {src} failed: {e}"[:300])
 
 
 RESCUE_ROUNDS = int(os.environ.get("PLE_RESCUE_ROUNDS", "2"))
@@ -598,7 +677,14 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
         plan = single_step_plan(instruction)
     planned = snap_deliverables(plan.deliverables, instruction)
     planned += [p for p in stated_outputs(instruction) if p not in planned]
-    deliverables = [remote.abspath(d) for d in planned] or fallback_deliverables(remote, instruction)
+    moves: dict[str, list[str]] = {}
+    if planned:
+        deliverables, moves = resolve_deliverables(remote, planned)
+        if moves:
+            log("deliverable paths moved onto the task folder: " + "; ".join(f"{w} -> {d}" for d, ws in moves.items() for w in ws))
+        plan.deliverables = list(deliverables)         # the brief the model reads must name the paths that are graded
+    else:
+        deliverables = fallback_deliverables(remote, instruction)
     files, _dirs = split_deliverables(remote, deliverables)
     rels = [Mirror.local_rel(d) for d in files]
     out.uncovered = list(plan.uncovered)
@@ -633,6 +719,7 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
         return raw_env + ("\n\nKNOWN FAILURE MODES FOR THIS STEP\n" + render_failures(found) if found else "")
 
     def safety_net() -> None:
+        relocate_strays(remote, moves, baseline, log)
         try:
             for msg in ensure_archives(remote, deliverables, instruction):
                 log("safety net: " + msg)
@@ -650,6 +737,7 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
     mirror.pull(files)
     previous = ""
     for k in range(RESCUE_ROUNDS):                        # a model that gave up step by step still has to leave the files
+        relocate_strays(remote, moves, baseline, log)
         try:
             missing = missing_files(remote, deliverables, baseline)
         except remote.fatal:
