@@ -1,354 +1,398 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["kaggle>=2.2", "six", "pyyaml"]
-# ///
-"""Run the PLE dev set (29 tasks) with the real kit, using Kaggle Model Proxy credits.
-
-  uv run kaggle_ple.py doctor              # token, quota, one tool-call round trip
-  uv run kaggle_ple.py run                 # all tasks not yet done, one at a time
-  uv run kaggle_ple.py run --tasks wind-diaphragm-shear
-  uv run kaggle_ple.py run --wait          # sleep through quota refills
-  uv run kaggle_ple.py status
-
-A small proxy inside this script sits between the kit and Kaggle. It renews the short-lived Kaggle token
-and adds the "google/" prefix to model names, so the kit sees an ordinary MODEL_PROXY_URL.
-"""
-import argparse, datetime as dt, json, os, re, secrets, shutil, subprocess, sys, threading, time
-import urllib.error, urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+"""Tests for the model-facing layer. No real API is called: provider request/response shapes are
+checked against a local fake HTTP server, and the pipeline is driven by a scripted fake client.
+That verifies our code against our reading of each vendor's API, not against the evaluator proxy."""
+import json
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-HOME = Path.home() / "ple-run"
-WORK = HOME / "kaggle"
-STATE = WORK / "state.json"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import pytest
+
+from ple_harness import cli
+from ple_harness.auditor import LLMAuditor, describe_file
+from ple_harness.checks import CheckResult, Registry
+from ple_harness.config import Config
+from ple_harness.controller import Controller, StepInput
+from ple_harness.llm import LLMClient, LLMError, LLMResponse, ToolCall
+from ple_harness.params import ParamStore
+from ple_harness.tester import (extract_checklist, normalise_checklist, parse_json_block,
+                                register_checklist, run_verifier)
+from ple_harness.tools import Toolbox
+from ple_harness.writer import LLMWriter
+
+TOOL = {"name": "bash", "description": "run", "parameters": {"type": "object",
+        "properties": {"command": {"type": "string"}}, "required": ["command"]}}
 
 
-# ---------------------------------------------------------------- Kaggle
-class Kaggle:
-    def __init__(self):
-        from kaggle.api.kaggle_api_extended import KaggleApi
-        self.api = KaggleApi()
-        self.api.authenticate()
-        self.lock = threading.Lock()
-        self.url = self.token = ""
-        self.expires = 0.0
+# ------------------------------------------------------------------ fake HTTP server
+class Fake:
+    def __init__(self, replies):
+        self.requests, self.replies = [], list(replies)
+        outer = self
 
-    def credentials(self, force=False):
-        with self.lock:
-            if force or time.time() > self.expires - 300:
-                env = self.api._fetch_model_proxy_env(source="auth")   # what `kaggle benchmarks auth` calls
-                self.url = env["MODEL_PROXY_URL"].rstrip("/")
-                self.token = env["MODEL_PROXY_API_KEY"]
-                stamp = env.get("MODEL_PROXY_EXPIRY_TIME", "").rstrip("Z").split("+")[0]
-                self.expires = (dt.datetime.fromisoformat(stamp).replace(tzinfo=dt.timezone.utc).timestamp()
-                                if stamp else time.time() + 3000)
-            return self.url, self.token
+        class H(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.requests.append({"path": self.path, "body": body,
+                                       "headers": {k.lower(): v for k, v in self.headers.items()}})
+                code, payload = outer.replies.pop(0)
+                data = json.dumps(payload).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                if code == 429:
+                    self.send_header("Retry-After", "0")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
 
-    def quota(self):
-        """(dollars left, dollars used today, refill time of the tightest window)."""
-        balances = self.api.benchmarks_quota().quota_balances or []
-        if not balances:
-            return float("inf"), 0.0, None
-        left = lambda b: b.total_quota_allowed - b.quota_used
-        tight = min(balances, key=left)
-        daily = next((b for b in balances if "DAILY" in str(b.refill_period)), tight)
-        return left(tight), daily.quota_used, tight.refill_time
-
-
-# ---------------------------------------------------------------- local proxy
-def sanitize_messages(body):
-    """The Kaggle gpt-oss backend converts messages to harmony tokens and calls content.strip(): a null content
-    (a tool-call-only assistant turn) fails there with HTTP 400. Send "" instead. Returns how many were fixed."""
-    n = 0
-    for m in body.get("messages") or []:
-        if isinstance(m, dict) and m.get("content") is None:
-            m["content"] = ""
-            n += 1
-    return n
-
-
-class Proxy:
-    def __init__(self, kg, key, port):
-        self.kg, self.key, self.port = kg, key, port
-        self.exhausted = False
-        self.usage = [0, 0, 0]          # requests, input tokens, output tokens
-        self.names = {}                 # requested model -> the name the Kaggle proxy accepted
-        proxy = self
-
-        class Handler(BaseHTTPRequestHandler):
             def log_message(self, *a):
                 pass
 
-            def reply(self, code, body, ctype="application/json"):
-                self.send_response(code)
-                self.send_header("Content-Type", ctype)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+        self.srv = HTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.srv.server_port}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
-            def do_GET(self):
-                self.reply(200, b'{"data":[]}')
-
-            def do_POST(self):
-                if self.headers.get("Authorization", "") != f"Bearer {proxy.key}":
-                    return self.reply(401, b'{"error":"bad key"}')
-                if not self.path.rstrip("/").endswith("/chat/completions"):
-                    return self.reply(400, b'{"error":"only chat/completions is served"}')
-                try:
-                    body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                    code, data, ctype = proxy.forward(body)
-                except Exception as e:                       # keep serving; the harness retries 502
-                    code, data, ctype = 502, json.dumps({"error": repr(e)[:300]}).encode(), "application/json"
-                try:
-                    self.reply(code, data, ctype)
-                except (BrokenPipeError, ConnectionResetError):
-                    pass
-
-        self.server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-
-    def forward(self, body):
-        model = body.get("model", "").removesuffix("-judge")
-        # names without a provider are tried as given first, then with "google/" (remembered once one works)
-        names = self.names.get(model) or ([model] if "/" in model else [model, f"google/{model}"])
-        renewed = trimmed = False
-        tried = 0
-        sanitize_messages(body)
-        while True:
-            body["model"] = names[tried]
-            url, token = self.kg.credentials()
-            req = urllib.request.Request(f"{url}/openapi/v1/chat/completions", data=json.dumps(body).encode(), method="POST",
-                                         headers={"Authorization": f"Bearer {token}",
-                                                  "Content-Type": "application/json"})
-            try:
-                with urllib.request.urlopen(req, timeout=1750) as r:
-                    data, ctype = r.read(), r.headers.get("Content-Type", "application/json")
-                self.count(data)
-                self.names[model] = [body["model"]]
-                return 200, data, ctype
-            except urllib.error.HTTPError as e:
-                data = e.read()
-                text = data.decode("utf-8", "ignore")
-                if e.code == 404 and "not found" in text.lower() and tried + 1 < len(names):
-                    tried += 1
-                    continue
-                if e.code == 401 and not renewed:
-                    renewed = True
-                    self.kg.credentials(force=True)
-                    continue
-                if e.code == 400 and not trimmed and re.search("max_completion_tokens|reasoning_effort", text):
-                    trimmed = True
-                    if "max_completion_tokens" in text and "max_completion_tokens" in body:
-                        body["max_tokens"] = body.pop("max_completion_tokens")
-                    if "reasoning_effort" in text:
-                        body.pop("reasoning_effort", None)
-                    print("[proxy] dropped/renamed a parameter the Kaggle proxy rejected", flush=True)
-                    continue
-                print(f"[proxy] HTTP {e.code}: {text[:300]}", flush=True)
-                try:
-                    if self.kg.quota()[0] < 0.10:
-                        self.exhausted = True
-                except Exception:
-                    pass
-                return e.code, data, "application/json"
-
-    def count(self, data):
-        try:
-            u = json.loads(data).get("usage") or {}
-            self.usage[0] += 1
-            self.usage[1] += u.get("prompt_tokens", 0)
-            self.usage[2] += u.get("completion_tokens", 0)
-        except (ValueError, AttributeError):
-            pass
+    def close(self):
+        self.srv.shutdown()
 
 
-# ---------------------------------------------------------------- run
-def sh(*cmd, cwd=None):
-    subprocess.run(cmd, cwd=cwd, check=True)
+HISTORY = [
+    {"role": "user", "content": "go"},
+    {"role": "assistant", "content": "", "native": None,
+     "tool_calls": [{"id": "t1", "name": "bash", "args": {"command": "ls"}, "extra": {"thoughtSignature": "SIG"}}]},
+    {"role": "tool", "tool_call_id": "t1", "name": "bash", "content": "exit 0\nfile"},
+]
 
 
-def load_state():
-    return json.loads(STATE.read_text()) if STATE.exists() else {"tasks": {}}
+def test_anthropic_shape_and_parse():
+    f = Fake([(200, {"content": [{"type": "text", "text": "hi"},
+                                 {"type": "tool_use", "id": "u1", "name": "bash", "input": {"command": "ls"}}],
+                     "usage": {"input_tokens": 10, "cache_read_input_tokens": 5, "output_tokens": 7},
+                     "stop_reason": "tool_use"})])
+    try:
+        c = LLMClient("anthropic", "m", f.url, "KEY", price_in_per_m=1e6, price_out_per_m=2e6)
+        r = c.chat("SYS", HISTORY, [TOOL])
+        req = f.requests[0]
+        assert req["path"] == "/v1/messages" and req["headers"]["x-api-key"] == "KEY"
+        b = req["body"]
+        assert b["system"][0]["text"] == "SYS" and b["system"][0]["cache_control"]
+        assert b["tools"][0]["input_schema"]["type"] == "object" and b["max_tokens"] == 16000
+        assert b["messages"][1]["content"][0] == {"type": "tool_use", "id": "t1", "name": "bash",
+                                                  "input": {"command": "ls"}}
+        assert b["messages"][2]["role"] == "user" and b["messages"][2]["content"][0]["type"] == "tool_result"
+        assert r.text == "hi" and r.tool_calls[0].args == {"command": "ls"}
+        assert (r.tokens_in, r.tokens_out) == (15, 7) and c.cost(r) == 15 + 14
+    finally:
+        f.close()
 
 
-def save_state(s):
-    tmp = STATE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(s, indent=2))
-    tmp.replace(STATE)
+def test_anthropic_native_blocks_roundtrip():
+    f = Fake([(200, {"content": [{"type": "thinking", "thinking": "hm", "signature": "S", "extra": 1},
+                                 {"type": "tool_use", "id": "u1", "name": "bash", "input": {}}], "usage": {}}),
+              (200, {"content": [{"type": "text", "text": "ok"}], "usage": {}})])
+    try:
+        c = LLMClient("anthropic", "m", f.url + "/v1", "K")
+        r = c.chat("S", [{"role": "user", "content": "x"}], [TOOL])
+        assert f.requests[0]["path"] == "/v1/messages"          # base already ends in /v1
+        msgs = [{"role": "user", "content": "x"}, r.assistant_message(),
+                {"role": "tool", "tool_call_id": "u1", "name": "bash", "content": "r"}]
+        c.chat("S", msgs, [TOOL])
+        assistant = f.requests[1]["body"]["messages"][1]["content"]
+        assert assistant[0] == {"type": "thinking", "thinking": "hm", "signature": "S"}   # echoed, cleaned
+    finally:
+        f.close()
 
 
-def snapshot(repo, model, trace):
-    """Copy the harness into a throwaway git repo with the Kaggle model set. Your repo is not touched."""
-    entry = WORK / "entry"
-    if entry.exists():
-        shutil.rmtree(entry)
-    shutil.copytree(repo, entry, ignore=shutil.ignore_patterns(".git", "__pycache__", "*.env", "artifacts", ".venv"))
-    path = entry / "submission.yaml"
-    text = re.sub(r"(?m)^model_api:.*$", f"model_api: google-cloud/{model}", path.read_text())
-    text = re.sub(r"(?m)^model_base_url:.*\n", "", text)
-    if trace:
-        text = re.sub(r"(?m)^env:.*$", 'env:\n  DEBUG_TRACE: "1"', text, count=1)
-    path.write_text(text)
-    git = ["git", "-c", "user.name=dev", "-c", "user.email=dev@localhost"]
-    sh(*git, "init", "-q", cwd=entry)
-    sh(*git, "add", "-A", cwd=entry)
-    sh(*git, "commit", "-qm", "kaggle local run", cwd=entry)
-    return entry
+def test_openai_shape_and_parse():
+    f = Fake([(200, {"choices": [{"message": {"content": None, "tool_calls": [
+        {"id": "c1", "type": "function", "function": {"name": "bash", "arguments": "{\"command\": \"ls\"}"}}]},
+        "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 20, "completion_tokens": 4}})])
+    try:
+        c = LLMClient("openai", "m", f.url + "/v1", "KEY", effort_extra={"high": {"reasoning_effort": "high"}})
+        r = c.chat("SYS", HISTORY, [TOOL], effort="high")
+        req = f.requests[0]
+        assert req["path"] == "/v1/chat/completions" and req["headers"]["authorization"] == "Bearer KEY"
+        b = req["body"]
+        assert b["messages"][0] == {"role": "system", "content": "SYS"} and b["reasoning_effort"] == "high"
+        assert b["messages"][2]["tool_calls"][0]["function"]["arguments"] == "{\"command\": \"ls\"}"
+        assert b["messages"][3] == {"role": "tool", "tool_call_id": "t1", "content": "exit 0\nfile"}
+        assert b["tools"][0]["function"]["parameters"]["type"] == "object"
+        assert r.tool_calls[0].args == {"command": "ls"} and (r.tokens_in, r.tokens_out) == (20, 4)
+    finally:
+        f.close()
 
 
-def all_tasks(kit):
-    import yaml
-    dev = yaml.safe_load((kit / "eval" / "dev_set.yaml").read_text())["tasks"]
-    order = {"checks": 0, "checks-judge": 1, "rubric": 2}     # no judge and small images first
-    return [t["id"] for t in sorted(dev, key=lambda t: order.get(t["grading"], 3))]
+def test_gemini_shape_signature_roundtrip():
+    f = Fake([(200, {"candidates": [{"content": {"parts": [
+        {"functionCall": {"name": "bash", "args": {"command": "ls"}}, "thoughtSignature": "SIG2"}]},
+        "finishReason": "STOP"}], "usageMetadata": {"promptTokenCount": 9, "candidatesTokenCount": 3,
+                                                      "thoughtsTokenCount": 2}})])
+    try:
+        c = LLMClient("gemini", "gm", f.url, "KEY")
+        r = c.chat("SYS", HISTORY, [TOOL])
+        req = f.requests[0]
+        assert req["path"] == "/v1beta/models/gm:generateContent" and req["headers"]["x-goog-api-key"] == "KEY"
+        b = req["body"]
+        assert b["systemInstruction"]["parts"][0]["text"] == "SYS"
+        assert b["tools"][0]["functionDeclarations"][0]["parameters"]["type"] == "OBJECT"
+        model_part = b["contents"][1]["parts"][0]
+        assert model_part["functionCall"]["name"] == "bash" and model_part["thoughtSignature"] == "SIG"
+        assert b["contents"][2]["parts"][0]["functionResponse"]["name"] == "bash"
+        assert r.tool_calls[0].extra == {"thoughtSignature": "SIG2"} and (r.tokens_in, r.tokens_out) == (9, 5)
+    finally:
+        f.close()
 
 
-def hf_token():
-    if os.environ.get("HF_TOKEN"):
-        return os.environ["HF_TOKEN"]
-    env = HOME / "local.env"
-    if env.exists():
-        m = re.search(r"(?m)^(?:export )?HF_TOKEN=['\"]?([^'\"\s]+)", env.read_text())
-        if m:
-            return m.group(1)
-    return ""
+def test_retry_then_success_and_hard_error():
+    f = Fake([(429, {"error": "slow"}), (200, {"content": [{"type": "text", "text": "ok"}], "usage": {}})])
+    try:
+        r = LLMClient("anthropic", "m", f.url, "K").chat("S", [{"role": "user", "content": "x"}])
+        assert r.text == "ok" and len(f.requests) == 2
+    finally:
+        f.close()
+    f = Fake([(400, {"error": "bad"})])
+    try:
+        with pytest.raises(LLMError, match="HTTP 400"):
+            LLMClient("anthropic", "m", f.url, "K").chat("S", [{"role": "user", "content": "x"}])
+        assert len(f.requests) == 1   # 4xx other than 429 is not retried
+    finally:
+        f.close()
 
 
-def wait_for_refill(kg, need, wait):
-    while True:
-        left, _, refill = kg.quota()
-        if left >= need:
-            return
-        when = refill.isoformat() if refill else "unknown"
-        if not wait:
-            sys.exit(f"quota: ${left:.2f} left, need ${need:.2f}. Refill: {when}. Run again then, or use --wait.")
-        print(f"quota: ${left:.2f} left, sleeping (refill {when})", flush=True)
-        time.sleep(900)
+def test_from_config_needs_key(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    with pytest.raises(LLMError, match="ANTHROPIC_API_KEY"):
+        LLMClient.from_config(Config(provider="anthropic", model="m"))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://proxy/")
+    c = LLMClient.from_config(Config(provider="anthropic", model="m"))
+    assert c.base_url == "http://proxy" and c.api_key == "k"
 
 
-def run(a, kg):
-    WORK.mkdir(parents=True, exist_ok=True)
-    if not (a.kit / "eval" / "run.py").exists():
-        sys.exit(f"kit not found at {a.kit}")
-    if not (a.repo / "submission.yaml").exists():
-        sys.exit(f"harness not found at {a.repo}")
-    state = load_state()
-    if a.fresh:
-        state = {"tasks": {}}
-    if "model" in state and state["model"] != a.model:
-        sys.exit(f"earlier results used {state['model']}; pass --fresh to start over")
-    state["model"] = a.model
-
-    entry = snapshot(a.repo, a.model, a.trace)
-    key = secrets.token_hex(24)
-    envfile = WORK / "run.env"
-    envfile.touch(mode=0o600)
-    envfile.write_text(f"MODEL_PROXY_URL=http://localhost:{a.port}\nMODEL_PROXY_KEY={key}\n"
-                       f"JUDGE_MODEL={a.judge or a.model}\n" + (f"HF_TOKEN={hf_token()}\n" if hf_token() else ""))
-    proxy = Proxy(kg, key, a.port)
-
-    wanted = a.tasks.split(",") if a.tasks else all_tasks(a.kit)
-    todo = [t for t in wanted if a.tasks or not state["tasks"].get(t, {}).get("measured")]
-    print(f"{len(todo)} of {len(wanted)} tasks to run", flush=True)
-    for i, task in enumerate(todo, 1):
-        wait_for_refill(kg, a.min_left, a.wait)
-        before, usage0 = kg.quota()[1], list(proxy.usage)
-        proxy.exhausted = False
-        out = WORK / "runs" / f"{task}-{time.strftime('%m%d-%H%M%S')}"
-        print(f"\n=== [{i}/{len(todo)}] {task}  ->  {out}", flush=True)
-        subprocess.run(["uv", "run", "python", "eval/run.py", str(entry), "--tasks", task, "--env-file",
-                        str(envfile), "--trials", "1", "--attempts", "1", "--no-export", "--out", str(out)],
-                       cwd=a.kit)
-        try:
-            row = json.loads((out / "results.json").read_text())["tasks"][0]
-        except (OSError, ValueError, KeyError, IndexError):
-            row = {"score": 0, "measured": False, "status": "no results.json (see terminal output)"}
-        after = kg.quota()[1]
-        cost = after - before if after >= before else after        # day rolled over during the task
-        measured = bool(row.get("measured")) and not proxy.exhausted
-        state["tasks"][task] = {
-            "score": row.get("score", 0), "measured": measured,
-            "status": "quota ran out, will rerun" if proxy.exhausted else row.get("status", ""),
-            "cost_usd": round(cost, 3), "requests": proxy.usage[0] - usage0[0],
-            "tokens_in": proxy.usage[1] - usage0[1], "tokens_out": proxy.usage[2] - usage0[2],
-            "out": str(out)}
-        save_state(state)
-        print(f"    score {row.get('score', 0):.3f}  cost ${cost:.2f}  {state['tasks'][task]['status']}")
-        if proxy.usage[0] == usage0[0]:
-            sys.exit("The model was never called, so something in the setup is broken. Stopping before the rest.")
-    show()
+# ------------------------------------------------------------------ tools
+def test_toolbox_confinement_and_params(tmp_path):
+    ps = ParamStore(tmp_path / "params.json")
+    tb = Toolbox(tmp_path, ps)
+    assert "outside workspace" in tb.run("write_file", {"path": "../evil.txt", "content": "x"})
+    assert "reserved" in tb.run("write_file", {"path": ".ple/ledger.txt", "content": "x"})
+    assert "reserved" in tb.run("read_file", {"path": ".ple/x"})
+    assert "changed" in tb.run("set_param", {"name": "a.b", "value_json": "2.5"})
+    assert ps.get("a.b") == 2.5
+    # a file written straight to params.json is picked up by the store
+    tb.run("write_file", {"path": "params.json", "content": json.dumps({"a": {"b": 9}})})
+    assert ps.get("a.b") == 9
+    assert "WARNING" in tb.run("write_file", {"path": "params.json", "content": "{bad"})
+    assert ps.get("a.b") == 9                       # last good copy kept
+    out = tb.run("bash", {"command": "echo hi; exit 3"})
+    assert out.startswith("exit 3") and "hi" in out
+    assert "timed out" in Toolbox(tmp_path, ps, bash_timeout=1).run("bash", {"command": "sleep 3"})
+    assert "unknown tool" in tb.run("nope", {}) and "bad arguments" in tb.run("bash", {})
 
 
-def show():
-    tasks = load_state()["tasks"]
-    if not tasks:
-        return print("no results yet")
-    print(f"\n{'task':36}{'score':>7}{'cost $':>8}{'M in':>7}  status")
-    for name, r in tasks.items():
-        score = f"{r['score']:.3f}" if r["measured"] else "-"
-        print(f"{name:36}{score:>7}{r['cost_usd']:8.2f}{r['tokens_in'] / 1e6:7.2f}  {r['status']}")
-    done = [r for r in tasks.values() if r["measured"]]
-    if done:
-        print(f"\n{len(done)} measured, mean {sum(r['score'] for r in done) / len(done):.3f} "
-              f"(over all 29: {sum(r['score'] for r in done) / 29:.3f}), "
-              f"spent ${sum(r['cost_usd'] for r in tasks.values()):.2f}")
+# ------------------------------------------------------------------ tester
+def test_checklist_parsing_and_verifiers(tmp_path):
+    raw = parse_json_block("Here:\n```json\n[{\"id\": \"C 1\", \"text\": \"len >= 2\", \"verifier\": \"print(1)\"},"
+                           "{\"text\": \"looks tidy\", \"hard\": false}, {\"text\": \"\"}]\n```")
+    items = normalise_checklist(raw)
+    assert [i["id"] for i in items] == ["C1", "C2"] and items[1]["hard"] is False and items[1]["verifier"] is None
+    with pytest.raises(ValueError):
+        normalise_checklist([])
+
+    (tmp_path / "out.txt").write_text("5")
+
+    def v(src):
+        s = tmp_path / "v.py"
+        s.write_text(src)
+        return run_verifier(s, tmp_path, tmp_path / "params.json", 5)
+
+    ok = v('import json\nprint("noise")\nprint(json.dumps({"passed": True, "margin": 0.5, "detail": "fine"}))')
+    assert ok.passed and ok.verified and ok.margin == 0.5
+    bad = v('import json\nprint(json.dumps({"passed": False, "margin": -0.1, "detail": "short"}))')
+    assert not bad.passed and bad.verified
+    crash = v("raise SystemExit('boom')")
+    assert crash.verified is False and crash.passed          # Tester bug cannot hard-fail the Writer
+    (tmp_path / "v.py").write_text("import time; time.sleep(3)")
+    slow = run_verifier(tmp_path / "v.py", tmp_path, tmp_path / "params.json", 1)
+    assert slow.verified is False and "timed out" in slow.detail
+
+    reg = Registry()
+    register_checklist(reg, items, tmp_path / ".ple", tmp_path / "params.json")
+    assert (tmp_path / ".ple" / "verifiers" / "C1.py").exists()
+    res = {r.name: r for r in reg.run(__import__("ple_harness.checks", fromlist=["CheckContext"]).CheckContext(
+        tmp_path, ParamStore(tmp_path / "params.json")))}
+    assert res["C2"].verified is False and res["C2"].detail == "looks tidy" and res["C2"].hard is False
 
 
-def doctor(a, kg):
-    url, _ = kg.credentials()
-    left, used, refill = kg.quota()
-    print(f"token ok ({url})\nquota left ${left:.2f}, used today ${used:.2f}, refill {refill}")
-    proxy = Proxy(kg, "doctor", a.port)
-    tool = {"type": "function", "function": {"name": "add", "description": "Add two numbers",
-            "parameters": {"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}},
-                           "required": ["a", "b"]}}}
-    msgs = [{"role": "user", "content": "Use the add tool to add 2 and 3."}]
-    body = {"model": a.model, "messages": msgs, "tools": [tool], "max_completion_tokens": a.max_tokens}
-    if a.effort.lower() not in ("", "none", "off"):
-        body["reasoning_effort"] = a.effort
-    code, data, _ = proxy.forward(dict(body))
-    if code != 200:
-        sys.exit(f"FAIL: {a.model} returned HTTP {code}. Is it in your Kaggle model list? {data[:400]!r}")
-    msg = json.loads(data)["choices"][0]["message"]
-    if not msg.get("tool_calls"):
-        sys.exit(f"FAIL: no tool call came back: {msg}")
-    call = msg["tool_calls"][0]
-    msgs += [msg, {"role": "tool", "tool_call_id": call["id"], "content": "5"}]
-    code, data, _ = proxy.forward({**body, "messages": msgs})
-    if code != 200:
-        sys.exit(f"FAIL on the second turn: HTTP {code} {data[:400]!r}")
-    print(f"{a.model}: tool-call round trip ok")
-    mem = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
-    swap = int(re.search(r"SwapTotal:\s+(\d+)", Path("/proc/meminfo").read_text()).group(1)) / 2**20
-    print(f"RAM {mem:.1f} GB + swap {swap:.1f} GB (kit's largest task wants 16.25), "
-          f"free disk {shutil.disk_usage(Path.home()).free / 2**30:.0f} GB")
-    for exe in ("docker", "uv", "git", "harbor"):
-        print(f"{exe}: {shutil.which(exe) or 'MISSING'}")
+class ScriptedClient:
+    """Fake LLMClient: dispatches on the system prompt; writer turns come from a script."""
+    def __init__(self, writer_script=(), checklist=None, audit=None):
+        self.writer = list(writer_script)
+        self.checklist, self.audit_reply = checklist, audit
+        self.calls: list[tuple[str, list[dict]]] = []
+
+    def cost(self, r):
+        return 0.01
+
+    def chat(self, system, messages, tools=None, effort="medium", **kw):
+        self.calls.append((system[:20], [dict(m) for m in messages]))
+        if system.startswith("You are the Tester"):
+            return LLMResponse(text=json.dumps(self.checklist), tokens_in=10, tokens_out=10)
+        if system.startswith("You are the Planner"):
+            return LLMResponse(text="1. build\n2. check", tokens_in=5, tokens_out=5)
+        if system.startswith("You are the Auditor"):
+            return LLMResponse(text=json.dumps(self.audit_reply), tokens_in=5, tokens_out=5)
+        return self.writer.pop(0)
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("cmd", choices=["doctor", "run", "status"])
-    p.add_argument("--repo", type=Path, default=HOME / "NONE")
-    p.add_argument("--kit", type=Path, default=HOME / "ple")
-    p.add_argument("--model", default="gemini-3.8-flash")
-    p.add_argument("--judge", default="", help="judge model (default: same as --model)")
-    p.add_argument("--tasks", help="comma-separated ids; reruns them even if done")
-    p.add_argument("--min-left", type=float, default=3.0, help="dollars required before starting a task")
-    p.add_argument("--wait", action="store_true")
-    p.add_argument("--trace", action="store_true", help="DEBUG_TRACE=1 in the run copy")
-    p.add_argument("--fresh", action="store_true", help="forget earlier results")
-    p.add_argument("--port", type=int, default=4000)
-    p.add_argument("--effort", default="medium", help="doctor only: reasoning_effort for the test call (none = omit)")
-    p.add_argument("--max-tokens", type=int, default=8000, help="doctor only: output token limit for the test call")
-    a = p.parse_args()
-    a.repo, a.kit = a.repo.expanduser().resolve(), a.kit.expanduser().resolve()
-    if a.cmd == "status":
-        return show()
-    kg = Kaggle()
-    {"run": run, "doctor": doctor}[a.cmd](a, kg)
+def R(text="", calls=(), tin=100):
+    return LLMResponse(text=text, tool_calls=[ToolCall(f"id{i}", n, a) for i, (n, a) in enumerate(calls)],
+                       tokens_in=tin, tokens_out=10)
 
 
-if __name__ == "__main__":
-    main()
+def test_extract_checklist_retries_on_garbage():
+    class C(ScriptedClient):
+        n = 0
+
+        def chat(self, system, messages, tools=None, effort="medium", **kw):
+            C.n += 1
+            return LLMResponse(text="not json" if C.n == 1 else '[{"text": "x"}]', tokens_in=1, tokens_out=1)
+
+    items, tokens, _ = extract_checklist(C(), "spec", ["a.txt"])
+    assert items[0]["id"] == "C1" and tokens == 4 and C.n == 2
+
+
+# ------------------------------------------------------------------ writer + controller
+def make_cfg(**kw):
+    return Config(model="fake", required_files=["out.txt"], max_tool_turns=5, **kw)
+
+
+def test_writer_loop_with_controller_fixes_failure(tmp_path):
+    ps = ParamStore(tmp_path / "params.json")
+    reg = Registry()
+    reg.add("len_ok", lambda c: CheckResult(passed=c.params.get("beam.length") >= 2.0,
+                                            detail=f"length={c.params.get('beam.length')} need>=2"))
+    client = ScriptedClient([
+        R(calls=[("write_file", {"path": "out.txt", "content": "v1"}),
+                 ("set_param", {"name": "beam.length", "value_json": "0.5"})]),
+        R("first draft"),
+        R(calls=[("set_param", {"name": "beam.length", "value_json": "2.5"})]),
+        R("fixed"),
+    ])
+    cfg = make_cfg()
+    writer = LLMWriter(client, Toolbox(tmp_path, ps), cfg, "PREFIX")
+    rep = Controller(tmp_path, cfg, ps, reg, writer).run()
+    assert rep["stop_reason"] == "clean" and rep["iterations"] == 2 and rep["hard_fail"] == []
+    second_step_user = [m for m in client.calls[2][1] if m["role"] == "user"][-1]["content"]
+    assert "FAIL len_ok" in second_step_user and "length=0.5" in second_step_user
+    assert rep["tokens"] > 0 and rep["cost_usd"] > 0
+
+
+def test_writer_compaction_keeps_tool_results_paired(tmp_path):
+    ps = ParamStore(tmp_path / "params.json")
+    client = ScriptedClient([R(calls=[("bash", {"command": "echo a"})]), R("one"),
+                             R(calls=[("bash", {"command": "echo b"})]), R("two"), R("three")])
+    cfg = make_cfg(context_limit_tokens=1000)
+    w = LLMWriter(client, Toolbox(tmp_path, ps), cfg, "PREFIX")
+    w.step(StepInput(1, "design", "high", [], ""))
+    w.step(StepInput(2, "design", "high", ["FAIL x: y"], ""))
+    w.last_in = 10 ** 9
+    w.step(StepInput(3, "design", "high", [], "TRIED AND FAILED (do not repeat these):\n- a"))
+    msgs = w.ctx.messages
+    assert msgs[0]["role"] == "user" and "compacted" in msgs[0]["content"] and "TRIED AND FAILED" in msgs[0]["content"]
+    for i, m in enumerate(msgs):                       # every tool message follows its assistant tool call
+        if m["role"] == "tool":
+            prev = msgs[i - 1]
+            assert prev["role"] == "tool" or (prev["role"] == "assistant" and prev["tool_calls"])
+    assert len(msgs) < 10
+
+
+def test_writer_llm_errors_escalate(tmp_path):
+    class Bad(ScriptedClient):
+        def chat(self, *a, **k):
+            raise LLMError("down")
+
+    w = LLMWriter(Bad(), Toolbox(tmp_path, ParamStore(tmp_path / "p.json")), make_cfg(), "P")
+    for _ in range(2):
+        out = w.step(StepInput(1, "design", "high", [], ""))
+        assert out.tool_sig.startswith("llm_error") and not out.claims_done
+    with pytest.raises(LLMError):
+        w.step(StepInput(1, "design", "high", [], ""))
+
+
+# ------------------------------------------------------------------ auditor
+def test_auditor_verdicts_cap_and_fallback(tmp_path):
+    (tmp_path / "out.txt").write_text("hello")
+    cfg = make_cfg(max_audits=2)
+    items = [CheckResult(name="C2", detail="looks tidy", verified=False)]
+    a = LLMAuditor(ScriptedClient(audit={"passed": False, "issues": ["C2: messy"]}), tmp_path, "spec", ["out.txt"], cfg)
+    out = a.audit(items)
+    assert not out.passed and out.issues == ["C2: messy"] and out.tokens == 10
+    seen = a.client.calls[0][1][0]["content"]
+    assert "looks tidy" in seen and "=== out.txt ===\nhello" in seen
+    a.audit(items)
+    assert a.audit(items).passed                      # cap reached: stops blocking
+
+    class Junk(ScriptedClient):
+        def chat(self, *a, **k):
+            return LLMResponse(text="I think it is fine", tokens_in=1, tokens_out=1)
+
+    assert LLMAuditor(Junk(), tmp_path, "s", ["out.txt"], cfg).audit(items).passed
+
+
+def test_describe_file_xlsx_and_binary(tmp_path):
+    import openpyxl
+    wb = openpyxl.Workbook()
+    wb.active["A1"], wb.active["B1"] = 3, "=A1*2"
+    wb.save(tmp_path / "t.xlsx")
+    d = describe_file(tmp_path / "t.xlsx")
+    assert "A1=3" in d and "B1='=A1*2'" in d
+    (tmp_path / "b.bin").write_bytes(b"\xff\xfe\x00")
+    assert "binary file" in describe_file(tmp_path / "b.bin") and describe_file(tmp_path / "zz") == "(missing)"
+
+
+# ------------------------------------------------------------------ whole pipeline
+def test_run_task_end_to_end(tmp_path):
+    task = tmp_path / "task_in"
+    task.mkdir()
+    (task / "spec.md").write_text("Beam length must be 2.5 m. Report it in out.txt. Keep it tidy.")
+    (task / "drawing.dxf").write_bytes(b"\x00\x01")
+    verifier = ("import json, os\np = json.load(open(os.environ['PLE_PARAMS']))\nt = open('out.txt').read()\n"
+                "print(json.dumps({'passed': str(p['beam']['length']) in t, 'margin': None, 'detail': t}))")
+    checklist = [{"id": "C1", "text": "length is 2.5 m", "hard": True, "verifier": verifier},
+                 {"id": "C2", "text": "report is tidy", "hard": False, "verifier": None}]
+    client = ScriptedClient(
+        writer_script=[
+            R(calls=[("write_file", {"path": "out.txt", "content": "length=1.0"}),
+                     ("set_param", {"name": "beam.length", "value_json": "2.5"})]), R("draft"),
+            R(calls=[("write_file", {"path": "out.txt", "content": "length=2.5"})]), R("fixed"),
+        ],
+        checklist=checklist, audit={"passed": True, "issues": []})
+    work = tmp_path / "work"
+    rep = cli.run_task(make_cfg(), task, work, client=client)
+    assert rep["stop_reason"] == "clean" and rep["iterations"] == 2
+    assert (work / "task" / "spec.md").exists() and (work / ".ple" / "checklist.json").exists()
+    assert (work / ".ple" / "verifiers" / "C1.py").exists() and (work / ".ple" / "plan.md").exists()
+    assert rep["unverified"] == ["C2"]                                    # C2 was handed to the Auditor
+    assert sum(1 for s, _ in client.calls if s.startswith("You are the Auditor")) == 1
+    writer_prefixes = {m[0] for m in client.calls if m[0].startswith("You are the Writer")}
+    assert len(writer_prefixes) == 1
+    assert "drawing.dxf" in client.calls[0][1][0]["content"]              # non-text task files are listed
+
+    # resuming reuses the cached checklist and plan: Tester and Planner are not called again
+    client2 = ScriptedClient(writer_script=[R("nothing to do")], checklist=checklist, audit={"passed": True, "issues": []})
+    cli.run_task(make_cfg(), task, work, client=client2)
+    assert not any(s.startswith(("You are the Tester", "You are the Planner")) for s, _ in client2.calls)
+
+
+def test_cli_init_and_missing_key(tmp_path, monkeypatch, capsys):
+    cfg = tmp_path / "c.json"
+    assert cli.main(["init-config", "--out", str(cfg), "--provider", "openai", "--model", "m"]) == 0
+    assert json.loads(cfg.read_text())["provider"] == "openai"
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    (tmp_path / "t").mkdir()
+    assert cli.main(["run", "--task-dir", str(tmp_path / "t"), "--workdir", str(tmp_path / "w"),
+                     "--config", str(cfg)]) == 3
+    assert "OPENAI_API_KEY" in capsys.readouterr().err
