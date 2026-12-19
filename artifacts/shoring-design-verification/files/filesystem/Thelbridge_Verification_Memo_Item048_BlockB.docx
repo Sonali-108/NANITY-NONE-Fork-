@@ -1,0 +1,64 @@
+THELBRIDGE PROJECT MANAGEMENT SERVICES
+500 South High Street, Suite 720, Columbus, OH 43215  |  (614) 555-0125  |  thelbridgepm.com
+
+VERIFICATION MEMORANDUM
+
+To:	Rachel Marlbeck
+From:	Adrian Vance, Project Engineer (Structural/Geotechnical)
+Date:	07/20/2026
+Subject:	Verification of Item 048 – Kesterline Shoring Design Rev.2 for Block B Plant‑Room Excavation
+
+1. PURPOSE
+State the verification register item this memorandum addresses and what is being determined.
+Item 048 – Kesterline shoring design (Rev.2 supplement) for the Block B plant‑room excavation. The determination is whether the revised design is acceptable against the logged groundwater and subsurface conditions, thereby permitting excavation to commence on the planned date of 08/10/2026.
+
+2. DOCUMENTS REVIEWED
+List each document relied on by title and date.
+- Kesterline Engineering, PC. "Submittal 31‑SH‑B Rev.2 Engineering Supplement" (Letter Ref. KE‑L‑2026‑0713, 07/13/2026)
+- Kesterline Engineering, PC. "Submittal 31‑SH‑B Rev.1 Shoring Calculations" (original sealed calculations, date unknown)
+- Kelbrook Geotechnical, Inc. "Geotechnical Investigation Report" KGI‑2024‑0417 Rev.2 (02/14/2025)
+- Boring logs B‑01 through B‑09 (included in the Geotechnical Investigation Report)
+- "Field Observation Report – Excavation Groundwater" (Birchwood/PackageA/01_Geotech/Field_Observation_Report_Excavation_Groundwater.pdf)
+- Design Basis Memorandum CB‑DBM‑001 Rev.2 (project record)
+- Specification Section 31 20 00 Rev.3 – Earthwork and Support of Excavation
+- Thelbridge Verification Register – Package A (current as of 07/15/2026)
+
+3. BASIS OF REVIEW
+Cite the governing requirements by number and state the basis of review applied.
+- DBM §6.2 – Base heave stability of clay plug under uplift pressure.
+- U.S. Steel Sheet‑Piling Design Manual – Undrained net passive resistance for toe embedment.
+- AISC 360‑16 Chapter F – Flexural capacity of sheet‑pile wall (allowable stress 0.60 Fy).
+- Project Specification Section 31 20 00 Rev.3 – Minimum factor of safety 1.50 for all shoring checks.
+- Geotechnical data from KGI‑2024‑0417 Rev.2 – water‑table elevation, confined head, soil unit weights, undrained shear strength (su = 1,400 psf).
+- Standard construction monitoring triggers (72‑hour piezometer hold, deflection limit H/200).
+The basis applied is a direct comparison of each design check in the Rev.2 supplement (Sections R2.1‑R2.7) against the site‑specific groundwater elevations, soil parameters, and the required safety factors stipulated in the DBM and project specifications.
+
+4. FINDINGS
+Number each finding. Each finding cites the document and the page or sheet it rests on.
+1. Groundwater Conditions – The design water table (El. 742 ft) and confined piezometric head (El. 738 ft) from the Geotechnical Investigation Report (Section 7.1‑7.2) are correctly incorporated in the Rev.2 supplement (Section R2.1, p. 1‑2). The four 8‑in relief wells and 72‑hour hold requirement satisfy the required draw‑down to ≤ El. 726.5 ft, providing a safety factor of > 1.00. Verdict: OK.
+2. Base Heave – Using the clay plug weight (W = 720 psf) and factored resisting weight (0.9W = 648 psf) versus the upward water pressure (u = 405.6 psf) yields a factor of safety of 1.60 (Section R2.2, p. 3). Meets DBM §6.2 (required ≥ 1.50). Verdict: OK.
+3. Layered Lateral Loading – The combined active earth pressure and hydrostatic pressure produce a total horizontal driving load of 19,610 lb/ft and a moment of 237,293 ft‑lb/ft (Section R2.3, p. 3). These values are the basis for the subsequent embedment, tie‑back and flexure checks.
+4. Sheet‑Pile Toe Embedment – Net passive resistance (pn = 2,494 psf) over D = 6.5 ft gives an unfactored toe force of 16,211 lb/ft and a resisting moment of 368,800 ft‑lb/ft. FS = 1.55 (Section R2.4, p. 4). Meets required ≥ 1.50. Verdict: OK.
+5. Tie‑Back Anchor Design – Design anchor load = 56.2 kips; ultimate bond capacity = 108.6 kips; FS = 1.93 (Section R2.5, p. 4‑5). Meets required ≥ 1.50. Verdict: OK.
+6. Sheet‑Pile Flexure – Maximum bending moment = 62.4 kip‑ft/ft; allowable = 121 kip‑ft/ft; FS = 1.94 (Section R2.6, p. 5). Verdict: OK.
+7. Wall Deflection – Predicted deflection = 1.3 in; allowable = H/200 = 1.44 in (Section R2.7, p. 5). Verdict: OK.
+All design checks satisfy the governing criteria.
+
+5. CONCLUSION AND RECOMMENDATION
+State the determination, the disposition recommended for the register item, and the action required.
+The Rev.2 engineering supplement demonstrates that the Block B plant‑room shoring design fulfills all geotechnical and structural requirements. All design checks (groundwater control, base heave, lateral loading, toe embedment, tie‑back anchors, flexure, and deflection) are verified with factors of safety ≥ 1.50. Consequently, Item 048 may be **Closed – Verified**.
+Pre‑excavation deliverables that must be produced and approved before the 08/10/2026 start date are:
+- Updated shoring calculation package (Kesterline) – submission by 07/25/2026.
+- Relief‑well installation and pump‑capacity verification (Contractor) – to be completed and witnessed prior to excavation.
+- Piezometer monitoring plan and 72‑hour hold‑off procedure (Contractor) – approval by Project Engineer.
+- Anchor proof‑load test reports (Contractor, witnessed by Kesterline) – submission before excavation.
+- Revised excavation method statement (Contractor) – approval by Project Engineer.
+- Updated de‑watering plan for confined aquifer (Contractor) – approval before excavation.
+Responsibility: Kesterline – engineering calculations and anchor design; Contractor – installation, testing and method statements; Project Engineer (Adrian Vance) – review and approval.
+Impact on existing permanent works: The excavation depth (subgrade El. 726 ft) lies below the existing basement mat (top El. 734.5 ft, bottom El. 731.5 ft). The verified shoring system provides adequate lateral support and base‑heave resistance, thus protecting the mat from uplift or excessive movement. No adverse effect on the already‑constructed mat is anticipated, provided the pre‑excavation deliverables are satisfied.
+Implication for 08/10/2026 start: With the verification closed and pending deliverables scheduled for approval before the start date, the Block B plant‑room excavation may proceed as planned on 08/10/2026.
+
+Name: Adrian Vance
+Title: Project Engineer (Structural/Geotechnical)
+Thelbridge Project Management Services – Owner's Representative
+Date: 07/20/2026

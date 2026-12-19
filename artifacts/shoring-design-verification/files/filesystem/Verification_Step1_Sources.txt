@@ -1,0 +1,8 @@
+/filesystem/Kesterline_31-SH-B_Rev2_Supplement_KE-L-2026-0713.pdf
+/filesystem/Birchwood/PackageA/06_Submittals_RFI/Submittal_31-SH-B_Shoring_Calculations_Rev1.pdf
+/filesystem/Birchwood/PackageA/01_Geotech/Boring_Logs_and_GW_Monitoring_B01-B09.pdf
+/filesystem/Birchwood/PackageA/01_Geotech/Field_Observation_Report_Excavation_Groundwater.pdf
+/filesystem/Birchwood/PackageA/01_Geotech/Geotechnical_Investigation_Report_PkgA_Rev2.pdf
+/filesystem/Birchwood/PackageA/00_Program/Thelbridge_Verification_Memo_TEMPLATE_v2.docx
+/filesystem/Birchwood/PackageA/00_Program/Thelbridge_Verification_Register_PkgA.xlsx
+/filesystem/Birchwood/PackageA/07_Correspondence/20260706_Marlbeck_Verification_Directive.eml

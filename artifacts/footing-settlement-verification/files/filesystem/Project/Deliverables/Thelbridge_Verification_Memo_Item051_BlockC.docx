@@ -1,0 +1,45 @@
+THELBRIDGE PROJECT MANAGEMENT SERVICES
+500 South High Street, Suite 720, Columbus, OH 43215  |  (614) 555-0125  |  thelbridgepm.com
+VERIFICATION MEMORANDUM
+
+To: Adrian Vance, Project Engineer
+CC: Rachel Marlbeck
+From: Rahul Nimkar, Geotechnical Reviewer
+Date: 07/18/2026
+Subject: Verification of Item 051 – Block C Spread Footings and Long‑Term Settlement of Underlying Clay
+
+1. PURPOSE
+Item 051 on the Package A verification register addresses the Block C spread footings and the long‑term settlement of the clay beneath them. This memorandum documents the verification of the settlement prediction and monitoring for compliance with the settlement tolerance.
+
+2. DOCUMENTS REVIEWED
+- Geotechnical Investigation Report – Birchwood/PackageA/01_Geotech/Geotechnical_Investigation_Report_PkgA_Rev2.pdf (Rev. 2, 05/2025)
+- Consolidation Test Data – Birchwood/PackageA/01_Geotech/Consolidation_Test_Data_D2435.xlsx (Test No. VMT‑2025‑0109‑CON)
+- Settlement Monitoring – Birchwood/PackageA/05_Field/Settlement_Monitoring_BlockC.xlsx (latest reading 06/26/2026)
+- Settlement Calculation – Birchwood/PackageA/02_Structural/Calcs/CB‑GEO‑007_Settlement_BlockC.xlsx (design prediction, Item 051)
+
+3. BASIS OF REVIEW
+The review follows standard 1‑D consolidation theory (ASTM D4318) using the compression index (Cc = 0.28), initial void ratio (e0 = 0.92), pre‑consolidation pressure (σ'p = 1,900 psf) and the applied stress increase at the mid‑layer (Δσ = 900 psf) as recorded in the reference values. The predicted settlement is calculated as:
+
+S = (Cc/(1+e0))·H·log10[(σ'p+Δσ)/σ'p]
+
+where H is the thickness of the compressible clay layer (15 ft as shown in the geotechnical report). The governing settlement tolerance for Block C is 1 in total (see Calculation CB‑GEO‑007).
+
+4. FINDINGS
+1) Predicted long‑term settlement:
+   Using the above parameters, the calculated settlement is:
+   S = (0.28/(1+0.92))·15 ft·log10[(1900+900)/1900] = 0.48 in (rounded).
+
+2) Measured settlement:
+   The settlement monitoring file shows a cumulative settlement of 0.61 in as of 06/26/2026.
+
+3) Comparison to tolerance:
+   Measured settlement (0.61 in) is within the allowable total settlement limit of 1 in and also within the differential limit of 0.5 in when compared to adjacent footings (maximum differential measured 0.08 in). The prediction is slightly lower than the measurement, which is acceptable given the inherent variability of consolidation.
+
+5. CONCLUSION AND RECOMMENDATION
+The settlement of the Block C spread footings is verified as being within the contractual tolerance. No further action is required to close Item 051. The item may be marked “VERIFIED” in the verification register.
+
+Prepared by:
+Rahul Nimkar
+Geotechnical Reviewer
+Thelbridge Project Management Services
+Date: 07/18/2026
