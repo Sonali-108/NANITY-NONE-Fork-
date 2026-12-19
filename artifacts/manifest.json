@@ -1,7 +1,7 @@
 {
   "format": 1,
   "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
-  "created": "2026-12-19T07:24:37Z",
+  "created": "2026-12-19T07:28:21Z",
   "harness": {
     "name": "nanity-ple",
     "model_api": "google-cloud/gpt-oss-120b",
@@ -210,18 +210,6 @@
       "deleted": [],
       "skipped": []
     },
-    "division-26-specifications": {
-      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
-      "run": "division-26-specifications-1215-154243",
-      "trial": "division-26-specifications__ZcyqS8C",
-      "ended": "ok",
-      "reward": 0.0,
-      "tree": "a8ae995e318839e9c98b923eeeee448d1fb8d7ac0f5889c7d01d332a7ac3a4d1",
-      "files": {},
-      "final_message": "b33fea2444a9305a9f145685eba91056038c791b",
-      "deleted": [],
-      "skipped": []
-    },
     "heat-rejection-life-cycle-cost": {
       "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
       "run": "heat-rejection-life-cycle-cost-1215-155544",
@@ -250,18 +238,6 @@
       "deleted": [],
       "skipped": []
     },
-    "wind-diaphragm-shear": {
-      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
-      "run": "wind-diaphragm-shear-1215-164106",
-      "trial": "wind-diaphragm-shear__UzSbGeY",
-      "ended": "ok",
-      "reward": 0.0,
-      "tree": "a8ae995e318839e9c98b923eeeee448d1fb8d7ac0f5889c7d01d332a7ac3a4d1",
-      "files": {},
-      "final_message": "2061eb6cdd1e9a60d79b5df4a4812dc2bdc065d1",
-      "deleted": [],
-      "skipped": []
-    },
     "seismic-diaphragm-shear": {
       "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
       "run": "seismic-diaphragm-shear-1215-165426",
@@ -273,54 +249,6 @@
         "filesystem/final_batch4__structural_task6_seismic_diaphragm_shear__blind/output/submission.zip": "b39497c6dd85717faa7354d83fa07c3013a698f3"
       },
       "final_message": "58d3171cc6829b939e871f9c02819df6c1f5422b",
-      "deleted": [],
-      "skipped": []
-    },
-    "roof-deck-design": {
-      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
-      "run": "roof-deck-design-1215-171618",
-      "trial": "roof-deck-design__YUL3gMd",
-      "ended": "ok",
-      "reward": 0.0,
-      "tree": "a8ae995e318839e9c98b923eeeee448d1fb8d7ac0f5889c7d01d332a7ac3a4d1",
-      "files": {},
-      "final_message": "ea285ba6675a461b15e632ae90dc148a15307337",
-      "deleted": [],
-      "skipped": []
-    },
-    "eor-review-corrections": {
-      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
-      "run": "eor-review-corrections-1215-173151",
-      "trial": "eor-review-corrections__C23t6Lb",
-      "ended": "ok",
-      "reward": 0.0,
-      "tree": "a8ae995e318839e9c98b923eeeee448d1fb8d7ac0f5889c7d01d332a7ac3a4d1",
-      "files": {},
-      "final_message": "030f4d246d0d876582af14c2540ffd605c5b5ee0",
-      "deleted": [],
-      "skipped": []
-    },
-    "foundation-strategy": {
-      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
-      "run": "foundation-strategy-1215-174341",
-      "trial": "foundation-strategy__Wv6jtbR",
-      "ended": "ok",
-      "reward": 0.0,
-      "tree": "a8ae995e318839e9c98b923eeeee448d1fb8d7ac0f5889c7d01d332a7ac3a4d1",
-      "files": {},
-      "final_message": "f46f040319257d5eb57e410f9569309dfe1800db",
-      "deleted": [],
-      "skipped": []
-    },
-    "lv-cable-sizing": {
-      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
-      "run": "lv-cable-sizing-1215-175400",
-      "trial": "lv-cable-sizing__KNrnaBM",
-      "ended": "ok",
-      "reward": 0.0,
-      "tree": "a8ae995e318839e9c98b923eeeee448d1fb8d7ac0f5889c7d01d332a7ac3a4d1",
-      "files": {},
-      "final_message": "565a913595cd4c4d2e1c12d1154468a7d4d836c6",
       "deleted": [],
       "skipped": []
     },
