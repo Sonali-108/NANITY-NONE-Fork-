@@ -297,6 +297,21 @@ def _examples(name: str, limit: int) -> str:
 
 
 # ----------------------------------------------------------------------------------------- search
+def _correct(words: list[str], vocabulary: dict[str, int]) -> tuple[list[str], list[tuple[str, str]]]:
+    """Replace a misspelled query word with the closest catalog word. Words the catalog holds, short words and
+    anything with a digit stay as typed."""
+    out, changed = [], []
+    for w in words:
+        if w not in vocabulary and len(w) >= 4 and w.isalpha():
+            close = difflib.get_close_matches(w, list(vocabulary), n=3, cutoff=0.78)
+            if close:
+                best = max(close, key=lambda c: (difflib.SequenceMatcher(None, w, c).ratio(), vocabulary[c]))
+                changed.append((w, best))
+                w = best
+        out.append(w)
+    return out, changed
+
+
 def _tokens(text: str) -> list[str]:
     out = []
     for t in re.split(r"[^a-z0-9]+", text.lower()):
@@ -353,25 +368,32 @@ def search(query: str, limit: int = 8) -> str:
         rows = [f"{c.name}: {c.summary[:100]}" for c in REGISTRY.values() if c.discipline == low]
         rows += [f"[card] {k.name}: {k.title}" for k in CARDS.values() if k.discipline == low]
         return f"{len(rows)} entries in {low}:\n" + "\n".join(rows)
-    words = _tokens(q)
-    scored: list[tuple[float, str, str]] = []
+    docs = []        # (entry line, name, [(weight, words of that field)], bonus)
     for c in REGISTRY.values():
-        hay = {"n": _tokens(c.name), "t": _tokens(" ".join(c.tags)), "ti": _tokens(c.title),
-               "s": _tokens(c.summary + " " + c.formula + " " + c.applies), "d": _tokens(c.discipline)}
-        sc = sum(3 * hay["n"].count(w) + 2 * hay["t"].count(w) + 2 * hay["ti"].count(w) +
-                 hay["s"].count(w) + hay["d"].count(w) for w in words)
-        if sc:
-            scored.append((sc, c.name, f"{c.name} [{c.discipline}, {c.unit}]: {c.summary[:110]}"))
+        docs.append((f"{c.name} [{c.discipline}, {c.unit}]: {c.summary[:110]}", c.name,
+                     [(3, set(_tokens(c.name))), (2, set(_tokens(" ".join(c.tags)))), (2, set(_tokens(c.title))),
+                      (1, set(_tokens(c.summary + " " + c.formula + " " + c.applies))), (1, set(_tokens(c.discipline)))], 0.0))
     for k in CARDS.values():
-        hay_n, hay_t = _tokens(k.name + " " + k.title), _tokens(" ".join(k.tags) + " " + k.when)
-        sc = sum(3 * hay_n.count(w) + 2 * hay_t.count(w) for w in words)
+        docs.append((f"[card] {k.name} [{k.discipline}]: {k.title}", k.name,
+                     [(3, set(_tokens(k.name + " " + k.title))), (2, set(_tokens(" ".join(k.tags) + " " + k.when)))], 0.5))
+    seen: dict[str, int] = {}          # word -> number of entries that hold it
+    for _, _, fields, _ in docs:
+        for w in set().union(*(f for _, f in fields)):
+            seen[w] = seen.get(w, 0) + 1
+    words, read_as = _correct(_tokens(q), seen)
+    scored: list[tuple[float, str, str]] = []
+    for line, name, fields, bonus in docs:
+        sc = sum(math.log(1 + len(docs) / seen[w]) * sum(weight for weight, f in fields if w in f)
+                 for w in words if w in seen)          # a rare word says more than a common one
         if sc:
-            scored.append((sc + 0.5, k.name, f"[card] {k.name} [{k.discipline}]: {k.title}"))
+            scored.append((sc + bonus, name, line))
     scored.sort(key=lambda x: (-x[0], x[1]))
     if not scored:
         return f"nothing matches {q!r}. Disciplines: {', '.join(disciplines())}. Try fewer or different words."
     shown = scored[:limit]
     head = f"{len(scored)} matches, showing {len(shown)} (engine_search with an exact name gives full details):"
+    if read_as:
+        head += " [read " + ", ".join(f"'{x}' as '{y}'" for x, y in read_as) + "]"
     out = head + "\n" + "\n".join(s for _, _, s in shown)
     worked = [x for x in (_examples(n, 1) for _, n, _ in shown if n in REGISTRY) if x][:MAX_SEARCH_EXAMPLES]
     if worked:      # the inputs and units that work, so the call is right the first time

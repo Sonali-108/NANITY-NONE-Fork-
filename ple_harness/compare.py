@@ -198,6 +198,20 @@ def _is_count(e: Row, eu: str, ru: str, ev: float, conv: float) -> bool:
     return _is_count_unit(eu) or _is_count_unit(ru) or bool(_COUNT_NAME.search(norm_name(e.quantity)))
 
 
+_ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4}
+
+
+def _same_category(name: str, text: str, number: float) -> bool:
+    """A code category written as its label on one side and as its ordinal on the other ("III" and 3, "D" and 4).
+    Only for the named categories: elsewhere a letter against a number stays a difference."""
+    n, t = norm_name(name), text.strip().lower()
+    if "risk category" in n:
+        return _ROMAN.get(t) == number
+    if "site class" in n or "design category" in n or "sdc" in n.split():
+        return len(t) == 1 and t in "abcdef" and ord(t) - ord("a") + 1 == number
+    return False
+
+
 def compare_values(table: str, e: Row, r: Row, rtol: float) -> Diff | None:
     (ev, eu), (rv, ru) = _num_unit(e), _num_unit(r)
     if ev is not None and rv is not None:
@@ -219,6 +233,9 @@ def compare_values(table: str, e: Row, r: Row, rtol: float) -> Diff | None:
                     f"{rv:.6g} {ru}".strip(), f"after conversion RAW = {conv:.6g} {eu}; relative gap {rel:.3g}".strip())
     ev, rv = e.value, r.value
     if _number(ev) != _number(rv):
+        text, num = (rv, ev) if _number(ev) else (ev, rv)
+        if _same_category(e.quantity, str(text), float(num)):
+            return None
         return Diff(table, "type", e.quantity, ev, rv, "one side is a number and the other is text")
     if norm_name(ev) != norm_name(rv):
         return Diff(table, "value", e.quantity, ev, rv, "text values differ")
