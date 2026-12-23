@@ -111,3 +111,15 @@ def test_rigid_diaphragm_torsion_is_in_equilibrium():
 
 def test_working_days_skip_weekends_and_holidays():
     assert value("date_calc", start="2026-12-24", add_days=2, working=True, holidays=["2026-12-25"]) == "2026-12-29"
+
+
+def test_every_new_calculator_can_be_found_by_its_aliases():
+    from ple_harness.engines.core import rank
+    from ple_harness.engines.library._k import NAMES
+    lost = []
+    for name in NAMES:
+        c = engines.REGISTRY[name]
+        queries = [c.title] + [" ".join(c.aliases)]
+        if not any(name in [n for _, n, _ in rank(q)[0][:5]] for q in queries):
+            lost.append(name)
+    assert not lost, lost

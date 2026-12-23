@@ -100,11 +100,13 @@ stopping sight distance	stopping_sight_distance
 lmtd heat exchanger	lmtd,hx_effectiveness_ntu
 fillet weld strength	fillet_weld_strength
 unit conversion	unit_convert
-scaffold tie	-
-crane capacity	-
+scaffold tie	scaffold_check
+crane capacity	crane_lift_check,outrigger_pad
 zzzz qqqq	-
 tax filing advice	-
 chocolate cake recipe	-
 employee vacation policy	-
 login password reset	-
 weather forecast tomorrow	-
+underwater basket weaving	-
+medieval poetry analysis	-

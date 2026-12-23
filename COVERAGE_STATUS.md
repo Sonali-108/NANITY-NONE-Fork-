@@ -1,6 +1,6 @@
 # Coverage plan: what is in the code
 
-Written with the change that added `tests/test_coverage_plan.py`. Library: 307 calculators (was 237).
+Written with the change that added `tests/test_coverage_plan.py`. Library: 382 calculators (was 237).
 
 ## Done
 
@@ -13,100 +13,34 @@ Written with the change that added `tests/test_coverage_plan.py`. Library: 307 c
 - `engine_chain` (section 10): only the 14 calculators declared in `engines/chain.py`. Results are not passed
   between steps by reference.
 - `engine_try` (section 11).
-- Of section 5 and section 4 names, 56 of 131 are present. These are narrower than the plan's name:
-  - `rc_crack_width` as `rc_crack_width_gergely_lutz`
-  - `culvert_headwater` as `culvert_headwater_inlet`
-  - `arc_flash` as `arc_flash_lee`
-  - `contact_stress` as `contact_stress_spheres`
-  - `fk_chain` as `planar_fk`
-  - `gaussian_dispersion` as `gaussian_plume`
-  - `reaction_kinetics` as `first_order_reaction`
-  - `wastewater_reactor` as `activated_sludge`
-  - `link_budget` as `optical_loss_budget`
+- All 131 calculator names in sections 4 and 5 are present. Nine sit under a more specific name: `rc_crack_width_gergely_lutz`,
+  `culvert_headwater_inlet`, `arc_flash_lee`, `contact_stress_spheres`, `planar_fk`, `gaussian_plume`,
+  `first_order_reaction`, `activated_sludge` (for wastewater_reactor), `optical_loss_budget` (for link_budget).
+- Gaps against engineeringbible's index, written independently (no code copied).
+
+## Narrower than the name suggests
+
+- `steam_properties`: saturation pressure (IF97) and approximate latent heat only; no enthalpy or entropy tables.
+- `cooling_load`: steady component sum, not a radiant time series method.
+- `pile_lateral`: long pile, uniform soil. `liquefaction_triggering`: Youd 2001 only.
+- `interconnection_screen`: penetration screen only. `frame_fe_2d`: no shear panels or springs.
+- `footing_structural_design`: demands only. `generator_step_load`: voltage dip only, not frequency.
+- `resource_schedule` and `placement_search`: heuristics, not optimal. `route_3d`: grid-based, one route at a time.
+- `rc_crack_width_gergely_lutz`, `arc_flash_lee`: older methods; check which the project requires.
 
 ## Not done
 
-- `frame_fe_2d`
-- `cable_ampacity_thermal`
-- `generator_step_load`
-- `interconnection_screen`
-- `storm_hgl`
-- `riprap_apron`
-- `resource_schedule`
-- `scaffold_check`
-- `route_3d`
-- `network_coverage`
-- `placement_search`
-- `symbol_census`
-- `photometric_grid`
-- `steel_ltb`
-- `rc_slab`
-- `rebar_development`
-- `weld_group`
-- `column_base_plate`
-- `masonry_wall`
-- `timber_member`
-- `modal_mdof`
-- `plate_bending`
-- `footing_structural_design`
-- `retaining_wall_design`
-- `pavement_flexible`
-- `pavement_rigid`
-- `gradually_varied_flow`
-- `pipe_network_looped`
-- `spt_cpt_correlation`
-- `liquefaction_triggering`
-- `pile_lateral`
-- `slope_stability_slices`
-- `traffic_capacity`
-- `inlet_spacing`
-- `protection_coordination`
-- `battery_discharge_sizing`
-- `grounding_grid_step_touch`
-- `load_flow`
-- `lightning_risk`
-- `capacitor_bank`
-- `ct_sizing`
-- `cable_sheath_voltage`
-- `cooling_load`
-- `heating_load`
-- `duct_network`
-- `fan_operating_point`
-- `refrigeration_cycle`
-- `steam_properties`
-- `relief_valve_sizing`
-- `pipe_support_span`
-- `pipe_thermal_stress`
-- `compressible_flow`
-- `sprinkler_hydraulics`
-- `egress_time`
-- `smoke_layer_filling`
-- `fire_water_supply`
-- `gear_rating`
-- `bolted_joint_stiffness`
-- `bode_margins`
-- `state_space_lqr`
-- `kalman_filter`
-- `digital_filter_design`
-- `ik_numeric`
-- `jacobian`
-- `trajectory_spline`
-- `adc_error_budget`
-- `mass_balance`
-- `energy_balance`
-- `flash_calculation`
-- `distillation_stages`
-- `gas_mixture_properties`
-- `dosing_neutralisation`
-- `carbon_footprint`
-- `crane_lift_check`
-- `schedule_risk`
-
-Also not started: the section 9 ports from engineeringbible, the section 9.2 libraries, the section 12 benchmark gaps
-(only a few, such as `upv_star`, coastal waves and acoustics, are in), and the section 8 before/after task run.
-No third-party code was copied.
+- engineeringbible items that need published tables or coefficient sets: hardness conversion, material properties,
+  Holtrop-Mennen, B-series propeller, mooring line (MEG4), cargo securing.
+- Other engineeringbible items without a dedicated calculator: CO2 fire system, drydock critical instant, alternative
+  fuel tanks, fuel changeover, fuel LCV, SFOC correction, engine room ventilation, rotor sail, hull cleaning interval,
+  optimal charter speed, passage plan, water temperature correction.
+- Section 12 benchmark gaps beyond what overlaps the names above, and the section 9.2 outside libraries.
+- Section 8 before/after task run.
 
 ## Before trusting a new calculator
 
-Each new one has a worked example that was computed by hand and runs as a test. That checks the arithmetic against the
-formula as written, not the choice of formula or constants against the cited standard. Spot-check any you rely on.
+Each has a worked example that runs as a test; that checks arithmetic against the formula as written. Separately, about
+twenty were compared with engineeringbible on identical inputs and agreed where the method is the same (differences:
+spherical against WGS84 rhumb line, earth radius, stepped against Gilliland distillation stages). The rest have not been
+checked against an outside source, so spot-check any you rely on against the cited standard.
