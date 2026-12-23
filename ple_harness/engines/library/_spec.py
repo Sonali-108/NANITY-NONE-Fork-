@@ -18,7 +18,7 @@ def _input(kind):
 P, Z, A, L = _input("P"), _input("Z"), _input("A"), _input("L")
 
 
-def formula(name, discipline, title, text, inputs, unit, source, tags, fn, example, caveats=""):
+def formula(name, discipline, title, text, inputs, unit, source, tags, fn, example, caveats="", aliases=""):
     """`example` is (problem, args, expected value, hand calculation)."""
     specs = [i for _, i in inputs]
 
@@ -33,6 +33,7 @@ def formula(name, discipline, title, text, inputs, unit, source, tags, fn, examp
         return R(value, unit, [f"{text}  ->  {g6(value)} {unit}"], **extra)
 
     calc(name, discipline, title, title + ".", text, specs, unit, source, title.lower(),
-         caveats or "check the form and factors against the task's own documents", tuple(tags.split(", ")))(run)
+         caveats or "check the form and factors against the task's own documents", tuple(tags.split(", ")),
+         tuple(a for a in aliases.split(", ") if a))(run)
     problem, args, expect, hand = example
     _add(Example(name, problem, args, expect, unit, hand=hand))

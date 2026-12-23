@@ -25,7 +25,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .compare import RTOL_RESULTS, Comparison, compare_tables
+from .compare import RTOL_RESULTS, Comparison, basis_report, compare_tables
 from .config import Config
 from .critic import Critic, excerpt_around
 from .division import (DivisionResult, apply_unverified_policy, Repair, Tally, budgeted, complete_decisions, repair_message, run_checklist,
@@ -787,6 +787,8 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
                                    timeout=cfg.verifier_timeout, read_source=remote.read) if usable_engine else None)
         mark_unsupported(raw_grade, out.raw.results, out.engine.results if out.engine else [], out.comparison)
         debug_dump(log, "comparison (before repair)", out.comparison.render(numbered=True) if out.comparison else "")
+        if out.engine:      # which values are a real library gap, as opposed to lookups, counts and judgements
+            debug_dump(log, "engine basis kinds", str(basis_report(out.engine.results)))
         rounds = max(1, int(os.environ.get("PLE_REPAIR_ROUNDS", "2")))     # a second round only while it still makes progress
         cur_cmp, prev_open = out.comparison, None
         for rnd in range(1, rounds + 1):

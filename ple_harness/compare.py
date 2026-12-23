@@ -38,6 +38,41 @@ def engine_backed(basis: str) -> bool:
     return any(tok in REGISTRY for tok in re.findall(r"[A-Za-z0-9_]+", str(basis or "")))
 
 
+BASIS_KINDS = ("calc", "lookup", "count", "python", "judgement")
+_KIND_PATTERNS = (     # first match wins; used only when the basis carries no "kind:" prefix
+    ("python", r"\b(hand|python|bash|computed|formula)\b|[=*/^]"),
+    ("count", r"\b(count|counted|tally|number of)\b"),
+    ("lookup", r"\b(read|table|schedule|sheet|drawing|page|spec|per|from|stated|given|section|clause)\b|\.(pdf|docx|xlsx|dxf|ifc|csv)\b"),
+    ("judgement", r"\b(judg\w*|disposition|pass|fail|date|review|decision|assumed|assumption|verdict)\b"),
+)
+
+
+def basis_kind(basis: str) -> str:
+    """How a value was obtained: calc, lookup, count, python, judgement, or unknown."""
+    text = str(basis or "").strip().lower()
+    if engine_backed(basis):
+        return "calc"
+    m = re.match(r"(lookup|count|python|judgement|judgment|hand)\s*:", text)
+    if m:
+        return {"judgment": "judgement", "hand": "python"}.get(m.group(1), m.group(1))
+    for kind, pattern in _KIND_PATTERNS:
+        if re.search(pattern, text):
+            return kind
+    return "unknown"        # includes "calc:" naming no real calculator, and a basis naming only a card
+
+
+def basis_report(results: list[Row]) -> dict:
+    """Counts by kind, and the values that are a real library gap: computations no calculator stands behind."""
+    kinds = {k: 0 for k in BASIS_KINDS + ("unknown",)}
+    gaps = []
+    for r in results:
+        k = basis_kind(r.basis)
+        kinds[k] += 1
+        if k in ("python", "unknown"):
+            gaps.append(r.quantity)
+    return {"kinds": kinds, "unbacked_computations": gaps}
+
+
 UNVERIFIED_NOTE = ("[engine-side UNVERIFIED: no calculator behind the engine value. Do not change your files toward it; "
                    "flag it as unverified]")
 

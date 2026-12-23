@@ -1,0 +1,110 @@
+# query<TAB>expected calculator ("-" means nothing should be returned)
+voltage drop	voltage_drop_resistive,voltage_drop_impedance,voltage_drop_cmil,voltage_drop_chain
+volatge drop	voltage_drop_resistive,voltage_drop_impedance,voltage_drop_cmil,voltage_drop_chain
+cumulative voltage drop feeder	voltage_drop_chain
+arc flash	arc_flash_lee
+incident energy	arc_flash_lee
+beam deflection	beam_formulas,deflection_limit,continuous_beam
+continuous beam support moment	continuous_beam
+bearing life	bearing_l10_life
+construction schedule critical path	critical_path
+days between dates	date_calc
+working days deadline	date_calc
+labor hours	labour_productivity
+man hours crew	labour_productivity
+pass fail limits margin	limit_check_table
+governing load cases envelope	case_envelope
+cheapest option design search	design_search
+double interpolation table	table_interp_nd
+subtotal group by	rollup_group
+governing document latest revision	doc_precedence
+solve equation root	solve_equation
+simultaneous linear system matrix	solve_linear_system
+differential equation initial value	solve_ode
+minimise objective bounds	optimize_continuous
+monte carlo uncertainty	monte_carlo
+sensitivity tornado	sensitivity
+formula with units	unit_checked_expression
+curve fit regression	fit_curve
+area under curve rms	integrate_series
+first time threshold exceedance	threshold_crossing
+dominant period time history	dominant_period
+affected sheets cross reference	reference_closure
+pack files attachment size limit	pack_bundles
+verbatim copied text overlap	text_overlap_check
+head from pressure	head_from_pressure
+water hammer surge	water_hammer
+vibration isolator transmissibility	vibration_isolation
+shaft critical speed	critical_speed
+miner fatigue damage	miner_damage
+rainflow cycle counting	rainflow_count
+paris law crack growth	fracture_crack_growth
+hertz contact stress	contact_stress_spheres
+stokes settling velocity	settling_velocity
+sludge age srt	activated_sludge
+gaussian plume dispersion	gaussian_plume
+langelier scaling index	water_scaling_index
+flushing velocity rinse	flush_and_dose
+ac resistance temperature	ac_resistance_temperature
+conductor sag	conductor_sag_tension
+cable pulling tension	cable_pull_tension
+sidewall pressure	cable_pull_tension
+heat sink junction temperature	heatsink_thermal
+buck converter duty cycle	buck_boost_converter
+op amp gain	opamp_stage
+voltage divider tolerance	voltage_divider_tolerance
+pcb trace width	pcb_trace_width
+fibre loss budget	optical_loss_budget
+rigid diaphragm torsion wall forces	rigid_diaphragm_distribution
+centre of rigidity	rigid_diaphragm_distribution
+pier stiffness	wall_pier_stiffness
+crack width	rc_crack_width_gergely_lutz
+concrete maturity striking time	strength_maturity
+weld carbon equivalent preheat	carbon_equivalent
+target strength mix design	concrete_mix_target
+culvert headwater	culvert_headwater_inlet
+hydraulic jump sequent depth	hydraulic_jump
+reservoir flood routing	level_pool_routing
+superelevation	superelevation_cant
+wave length coastal	wave_linear_theory
+breakwater armour mass	armour_stone_hudson
+occupant load egress width	occupant_load
+reverberation time rt60	sabine_rt60
+noise inverse square distance	distance_attenuation
+dba octave bands	a_weighting
+earned value cpi	earned_value
+irr npv	npv_irr
+upv present value energy escalation	upv_star
+retainage progress payment	payment_application
+trir incident rate	incident_rates
+fall arrest clearance	fall_clearance
+first order reaction conversion	first_order_reaction
+forward kinematics end effector	planar_fk
+base shear seismic	seismic_cs,seismic_vertical_distribution,diaphragm_shear_chord
+peak hour factor	peak_hour_factor
+manning full pipe	manning_full_pipe
+rational method runoff	rational_method
+pump power	pump_power
+pipe pressure loss	pipe_pressure_drop
+euler buckling column	euler_buckling
+bearing capacity footing	bearing_capacity
+consolidation settlement	consolidation_settlement
+transformer full load current	transformer_full_load_current
+conduit fill	conduit_fill
+npsh available	npsh_available
+natural frequency	natural_frequency
+routh stability	routh_hurwitz
+truss member force	truss_2d
+punching shear	rc_punching_shear
+stopping sight distance	stopping_sight_distance
+lmtd heat exchanger	lmtd,hx_effectiveness_ntu
+fillet weld strength	fillet_weld_strength
+unit conversion	unit_convert
+scaffold tie	-
+crane capacity	-
+zzzz qqqq	-
+tax filing advice	-
+chocolate cake recipe	-
+employee vacation policy	-
+login password reset	-
+weather forecast tomorrow	-

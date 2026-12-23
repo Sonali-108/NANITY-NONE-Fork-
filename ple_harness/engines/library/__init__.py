@@ -5,4 +5,5 @@ calculator and its worked example together. CALCULATORS.md at the repository roo
 """
 from . import civil, controls, coordination, electrical, general, mechanical, mechanical_design, robotics, solvers, structural  # noqa: F401
 from . import retaining, simulation, site_geotech  # noqa: F401
+from . import generic_solvers, harness_ops, methods                    # noqa: F401
 from . import cards, examples_basic, examples_solvers, examples_site  # noqa: F401

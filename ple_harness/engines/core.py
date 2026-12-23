@@ -82,6 +82,7 @@ class Calc:
     caveats: str
     tags: tuple[str, ...]
     fn: Callable[..., dict]
+    aliases: tuple[str, ...] = ()      # synonyms, abbreviations and quantity names, for search
 
     def signature(self) -> str:
         parts = []
@@ -195,13 +196,13 @@ def g6(x: Any) -> str:
 
 
 def calc(name: str, discipline: str, title: str, summary: str, formula: str, inputs: list[I], unit: str,
-         source: str, applies: str = "", caveats: str = "", tags: tuple[str, ...] = ()):
+         source: str, applies: str = "", caveats: str = "", tags: tuple[str, ...] = (), aliases: tuple[str, ...] = ()):
     """Decorator that registers a calculator."""
     def deco(fn: Callable[..., dict]) -> Callable[..., dict]:
         if name in REGISTRY:
             raise RuntimeError(f"duplicate calculator {name}")
         REGISTRY[name] = Calc(name, discipline, title, summary, formula, inputs, unit, source, applies,
-                              caveats, tuple(tags), fn)
+                              caveats, tuple(tags), fn, tuple(aliases))
         return fn
     return deco
 
@@ -297,15 +298,47 @@ def _examples(name: str, limit: int) -> str:
 
 
 # ----------------------------------------------------------------------------------------- search
+# Words that carry no meaning about WHICH calculator is wanted.
+STOPWORDS = frozenset(_w for _w in (
+    "a an the of for to in on at by and or with from between how what which is are do i my me find get compute "
+    "calculate calculation calculator check value using use need").split())
+# Real words that must never be "corrected" into another word that happens to look alike.
+PROTECTED = frozenset(
+    "arc flash clash crane range scaffold labor labour hour day date tie pile pipe load road weld bolt wall well "
+    "slab slub beam seam heat head lead lean loan cash crash cost post coat flow flaw floor flood force source "
+    "course grade trade crack track stack shear spear steel steam stream seal soil coil cable table stable fan "
+    "van span scan pump dump bond band bend bed fire wire tire time tile rise size site side slide pole hole "
+    "gate rate rake brake break plate place plane lane crane duct dust dose nose link sink tank task mass pass "
+    "path bath sum sun run ran cut cup gap cap map lap tap air aid oil bar car ear gear year wear tear rain "
+    "drain train chain plain grain main pain gain".split())
+MIN_COVERAGE = 0.5      # share of the query's information (rare words weigh more) that an entry must match
+
+
+def _one_edit(a: str, b: str) -> bool:
+    """One insertion, deletion, substitution or adjacent swap."""
+    if a == b:
+        return True
+    if abs(len(a) - len(b)) > 1:
+        return False
+    i = 0
+    while i < min(len(a), len(b)) and a[i] == b[i]:
+        i += 1
+    if len(a) == len(b):
+        return a[i + 1:] == b[i + 1:] or (a[i:i + 2] == b[i:i + 2][::-1] and a[i + 2:] == b[i + 2:])
+    lo, hi = sorted((a, b), key=len)
+    return lo[i:] == hi[i + 1:]
+
+
 def _correct(words: list[str], vocabulary: dict[str, int]) -> tuple[list[str], list[tuple[str, str]]]:
-    """Replace a misspelled query word with the closest catalog word. Words the catalog holds, short words and
-    anything with a digit stay as typed."""
+    """Fix near-certain misspellings only: same first letter, one edit (ph and f count as the same sound).
+    Real engineering words, short words and anything with a digit stay as typed."""
+    sound = lambda w: w.replace("ph", "f")
     out, changed = [], []
     for w in words:
-        if w not in vocabulary and len(w) >= 4 and w.isalpha():
-            close = difflib.get_close_matches(w, list(vocabulary), n=3, cutoff=0.78)
+        if w not in vocabulary and w not in PROTECTED and len(w) >= 5 and w.isalpha():
+            close = [v for v in vocabulary if v[:1] == w[:1] and len(v) >= 4 and _one_edit(sound(w), sound(v))]
             if close:
-                best = max(close, key=lambda c: (difflib.SequenceMatcher(None, w, c).ratio(), vocabulary[c]))
+                best = max(close, key=lambda c: (difflib.SequenceMatcher(None, w, c).ratio(), vocabulary[c], c))
                 changed.append((w, best))
                 w = best
         out.append(w)
@@ -317,8 +350,55 @@ def _tokens(text: str) -> list[str]:
     for t in re.split(r"[^a-z0-9]+", text.lower()):
         if not t:
             continue
-        out.append(t[:-1] if len(t) > 3 and t.endswith("s") else t)
+        out.append(t[:-1] if len(t) > 3 and t.endswith("s") and not t.endswith("ss") else t)
     return out
+
+
+def _index() -> list[tuple[str, str, str, str, list, float]]:
+    """(line, name, discipline, unit, [(weight, words)], bonus) for every calculator and card."""
+    docs = []
+    for c in REGISTRY.values():
+        long = set(_tokens(c.summary + " " + c.formula + " " + c.applies))
+        docs.append((f"{c.name} [{c.discipline}, {c.unit}]: {c.summary[:110]}", c.name, c.discipline, c.unit,
+                     [(3, set(_tokens(c.name))), (3, set(_tokens(" ".join(c.aliases)))), (2, set(_tokens(" ".join(c.tags)))),
+                      (2, set(_tokens(c.title))), (1 / (1 + len(long) / 60), long), (1, set(_tokens(c.discipline)))], 0.0))
+    for k in CARDS.values():
+        docs.append((f"[card] {k.name} [{k.discipline}]: {k.title}", k.name, k.discipline, "",
+                     [(3, set(_tokens(k.name + " " + k.title))), (2, set(_tokens(" ".join(k.tags) + " " + k.when)))], 0.5))
+    return docs
+
+
+def rank(query: str, discipline: str = "", unit: str = "") -> tuple[list[tuple[float, str, str]], list, list[str]]:
+    """Ranked (score, name, line), the spelling corrections made, and the query words nothing matched."""
+    everything = _index()
+    seen: dict[str, int] = {}          # word -> number of entries that hold it
+    for d in everything:
+        for w in set().union(*(f for _, f in d[4])):
+            seen[w] = seen.get(w, 0) + 1
+    words = [w for w in _tokens(query) if w not in STOPWORDS] or _tokens(query)
+    words, read_as = _correct(words, seen)
+    words = list(dict.fromkeys(words))
+    idf = {w: math.log(1 + len(everything) / seen.get(w, 1)) for w in words}
+    total = sum(idf.values()) or 1.0
+    scored = []
+    for line, name, disc, out_unit, fields, bonus in everything:
+        # general solvers and card-free helpers stay visible inside any discipline
+        if discipline and disc not in (discipline, "general"):
+            continue
+        if unit and out_unit and unit.lower() not in out_unit.lower():
+            continue
+        sc, got = 0.0, 0.0
+        for w in words:
+            hit = sum(weight for weight, f in fields if w in f)
+            if hit:
+                sc += idf[w] * hit
+                got += idf[w]
+        if sc and got / total >= MIN_COVERAGE:
+            scored.append((sc * (got / total) + bonus, name, line))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    matched = set().union(*(f for d in everything if d[1] in {n for _, n, _ in scored[:8]} for _, f in d[4])) if scored else set()
+    return scored, read_as, [w for w in words if w not in matched]
+
 
 
 def disciplines() -> dict[str, int]:
@@ -356,11 +436,19 @@ def describe(name: str) -> str:
 
 
 def search(query: str, limit: int = 8) -> str:
+    """Search by topic. `discipline: words` narrows, `unit:kPa` filters by output unit, `a; b; c` runs a batch."""
     q = (query or "").strip()
     if not q:
         ds = ", ".join(f"{d} ({n})" for d, n in disciplines().items())
         return f"disciplines: {ds}\nsearch by topic words (e.g. 'voltage drop', 'beam deflection', 'manning'), " \
                f"a discipline name to list it, or an exact name for full details."
+    if ";" in q:
+        parts = [p.strip() for p in q.split(";") if p.strip()][:12]
+        return "\n\n".join(f"== {p} ==\n" + _search_one(p, 3, False) for p in parts)
+    return _search_one(q, limit, True)
+
+
+def _search_one(q: str, limit: int, examples: bool) -> str:
     if q in REGISTRY or q in CARDS:
         return describe(q)
     low = q.lower()
@@ -368,34 +456,27 @@ def search(query: str, limit: int = 8) -> str:
         rows = [f"{c.name}: {c.summary[:100]}" for c in REGISTRY.values() if c.discipline == low]
         rows += [f"[card] {k.name}: {k.title}" for k in CARDS.values() if k.discipline == low]
         return f"{len(rows)} entries in {low}:\n" + "\n".join(rows)
-    docs = []        # (entry line, name, [(weight, words of that field)], bonus)
-    for c in REGISTRY.values():
-        docs.append((f"{c.name} [{c.discipline}, {c.unit}]: {c.summary[:110]}", c.name,
-                     [(3, set(_tokens(c.name))), (2, set(_tokens(" ".join(c.tags)))), (2, set(_tokens(c.title))),
-                      (1, set(_tokens(c.summary + " " + c.formula + " " + c.applies))), (1, set(_tokens(c.discipline)))], 0.0))
-    for k in CARDS.values():
-        docs.append((f"[card] {k.name} [{k.discipline}]: {k.title}", k.name,
-                     [(3, set(_tokens(k.name + " " + k.title))), (2, set(_tokens(" ".join(k.tags) + " " + k.when)))], 0.5))
-    seen: dict[str, int] = {}          # word -> number of entries that hold it
-    for _, _, fields, _ in docs:
-        for w in set().union(*(f for _, f in fields)):
-            seen[w] = seen.get(w, 0) + 1
-    words, read_as = _correct(_tokens(q), seen)
-    scored: list[tuple[float, str, str]] = []
-    for line, name, fields, bonus in docs:
-        sc = sum(math.log(1 + len(docs) / seen[w]) * sum(weight for weight, f in fields if w in f)
-                 for w in words if w in seen)          # a rare word says more than a common one
-        if sc:
-            scored.append((sc + bonus, name, line))
-    scored.sort(key=lambda x: (-x[0], x[1]))
+    disc = unit = ""
+    words = q
+    m = re.match(r"\s*([a-z_]+)\s*:\s*(.*)", words)
+    if m and m.group(1) in disciplines():
+        disc, words = m.group(1), m.group(2)
+    m = re.search(r"\bunit:(\S+)", words)
+    if m:
+        unit, words = m.group(1), words[:m.start()] + words[m.end():]
+    scored, read_as, missed = rank(words, disc, unit)
     if not scored:
-        return f"nothing matches {q!r}. Disciplines: {', '.join(disciplines())}. Try fewer or different words."
+        return (f"nothing matches {q!r}: no calculator for this. Unmatched words: {', '.join(missed) or '-'}. "
+                f"Disciplines: {', '.join(disciplines())}. Try different words, or compute in python.")
     shown = scored[:limit]
     head = f"{len(scored)} matches, showing {len(shown)} (engine_search with an exact name gives full details):"
     if read_as:
         head += " [read " + ", ".join(f"'{x}' as '{y}'" for x, y in read_as) + "]"
+    if missed:
+        head += " [no match for: " + ", ".join(missed) + "]"
     out = head + "\n" + "\n".join(s for _, _, s in shown)
-    worked = [x for x in (_examples(n, 1) for _, n, _ in shown if n in REGISTRY) if x][:MAX_SEARCH_EXAMPLES]
-    if worked:      # the inputs and units that work, so the call is right the first time
-        out += "\n\nworked examples for the best matches:\n" + "\n".join(worked)
+    if examples:
+        worked = [x for x in (_examples(n, 1) for _, n, _ in shown if n in REGISTRY) if x][:MAX_SEARCH_EXAMPLES]
+        if worked:      # the inputs and units that work, so the call is right the first time
+            out += "\n\nworked examples for the best matches:\n" + "\n".join(worked)
     return out

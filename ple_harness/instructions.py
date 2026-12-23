@@ -115,7 +115,7 @@ When finished, reply with ONLY a JSON object (no prose, no code fences):
 # with an empty history and sees only the task, the brief, its step and the values saved so far.
 _TABLES = """When the step is finished, reply with ONLY one JSON object (no prose, no code fences):
 {"inputs":  [{"id": "Q1 or empty", "quantity": "...", "value": 1.0, "unit": "...", "source_file": "/abs/path/in/the/task/container", "location": "page, table, cell or line", "quote": "short verbatim text"}],
- "results": [{"id": "Q2 or empty", "quantity": "...", "value": 1.0, "unit": "...", "basis": "calculator name, or the formula used"}],
+ "results": [{"id": "Q2 or empty", "quantity": "...", "value": 1.0, "unit": "...", "basis": "calculator name, or lookup:/count:/python:/judgement: and what was used"}],
  "note": "one line"}
 - inputs: every key number you took from the task or its files, copied as the source writes it: the same value and the same
   unit, never converted. Say exactly where it is, so a script can find it, and

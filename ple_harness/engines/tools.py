@@ -9,14 +9,25 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Callable
 
-from . import REGISTRY, call, describe, format_result, search
+from . import REGISTRY, call, chain, describe, format_result, search, tryit
 from .core import CARDS
 
-ENGINE_TOOL_NAMES = {"engine_search", "engine_call"}
+ENGINE_TOOL_NAMES = {"engine_search", "engine_call", "engine_try", "engine_chain"}
+
+
+def _names_in(text: str) -> list[str]:
+    """Calculator and card names listed in a search result, in order."""
+    out = []
+    for line in text.split("\n"):
+        m = re.match(r"(?:\[card\] )?([a-z0-9_]+)(?: \[|: | \()", line)
+        if m and (m.group(1) in REGISTRY or m.group(1) in CARDS):
+            out.append(m.group(1))
+    return out
 
 
 def enabled() -> bool:
@@ -39,6 +50,17 @@ ENGINE_SPECS = [
           "Table values (ampacities, wind/seismic factors, soil parameters, roughness) are NOT built in: pass them from the task's documents. "
           "Use engine_search first for the exact name and input names. File inputs take a path in the task's files.",
           {"name": {"type": "string"}, "args_json": {"type": "string", "description": "JSON object of the calculator's inputs"}}, ["name", "args_json"]),
+    _spec("engine_try",
+          "Run every likely calculator whose inputs your values satisfy and compare the results with the range you expect. "
+          "State the expected range BEFORE seeing results. Out-of-range results are flagged, not hidden.",
+          {"want": {"type": "string", "description": "what you want, e.g. 'beam deflection'"},
+           "values_json": {"type": "string", "description": 'JSON object, every number with a unit: {"length_m": "6 m"}'},
+           "expect": {"type": "string", "description": "expected range with unit, e.g. '5-20 mm'"}},
+          ["want", "values_json", "expect"]),
+    _spec("engine_chain",
+          "Work backwards from a wanted quantity to the calculators to run, in order, and the values still to read from documents.",
+          {"want": {"type": "string", "description": "quantity name, e.g. 'pump.power' (an unknown name lists them all)"},
+           "have": {"type": "string", "description": "comma-separated quantity names already known"}}, ["want"]),
 ]
 
 ENGINE_NOTE = (
@@ -55,6 +77,18 @@ class EngineTools:
     def __init__(self, fetch: Callable[[str], Path] | None = None):
         self.fetch = fetch
         self._tmp: tempfile.TemporaryDirectory | None = None
+        self.log: list[dict] = []      # every search, trial, chain and call, in order
+
+    def _record(self, **event) -> None:
+        """Keep the event, and append it to the file named by PLE_ENGINE_LOG when set (JSON lines)."""
+        self.log.append(event)
+        path = os.environ.get("PLE_ENGINE_LOG")
+        if path:
+            try:
+                with open(path, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(event, default=str) + "\n")
+            except OSError:
+                pass        # logging must never fail a run
 
     def specs(self) -> list[dict]:
         return ENGINE_SPECS if enabled() else []
@@ -63,9 +97,29 @@ class EngineTools:
         if not enabled():
             return "ERROR: engines are switched off (PLE_ENGINES=0)"
         if name == "engine_search":
-            return search(str(args.get("query", "")))
+            query = str(args.get("query", ""))
+            out = search(query)
+            self._record(event="search", query=query, names=_names_in(out))
+            return out
         if name == "engine_call":
-            return self._call(str(args.get("name", "")), args.get("args_json", "{}"))
+            called = str(args.get("name", "")).strip()
+            out = self._call(called, args.get("args_json", "{}"))
+            self._record(event="call", name=called, ok=not out.startswith("ERROR"))
+            return out
+        if name == "engine_try":
+            try:
+                values = json.loads(args.get("values_json") or "{}")
+                assert isinstance(values, dict)
+            except (ValueError, TypeError, AssertionError):
+                return "ERROR: values_json must be a JSON object"
+            out, trials = tryit.try_search(str(args.get("want", "")), values, str(args.get("expect", "")))
+            self._record(event="try", want=args.get("want"), expect=args.get("expect"), trials=trials)
+            return out
+        if name == "engine_chain":
+            have = [h.strip() for h in str(args.get("have", "")).split(",") if h.strip()]
+            out = chain.render(str(args.get("want", "")).strip(), have)
+            self._record(event="chain", want=args.get("want"), have=have)
+            return out
         return f"ERROR: unknown tool {name!r}"
 
     def _call(self, name: str, args_json) -> str:
