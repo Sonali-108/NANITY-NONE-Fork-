@@ -672,6 +672,15 @@ class Critic:
                       "state the quantity once, from one computed value, and regenerate every file that repeats it")
                 for line in review(self.workdir, self.deliverables)[:12]]
 
+    def _capacity_issues(self) -> list[Issue]:
+        """Rows of the delivered tables whose demand is over their own stated capacity."""
+        from .capacity import review
+        found = sorted(review(self.workdir, self.deliverables), key=lambda f: f[0])      # unacknowledged first
+        return [Issue("minor" if ack else "major", "consistency", where, problem, "",
+                      "check the demand, capacity and units against their sources; if they are right, change the design "
+                      "or report the row as failing. Never raise a capacity or lower a demand just to make it pass")
+                for ack, where, problem in found[:12]]
+
     REPORT_EXT = {"pdf", "md", "docx", "txt"}
 
     def _thin_issues(self) -> list[Issue]:
@@ -707,7 +716,7 @@ class Critic:
             reports = self.inspect()
             issues = [i for r in reports for i in r.issues]
             produced = self.produced_names(reports)
-            issues += naming_issues(self.spec, produced, self.inputs) + self._final_message_issues(produced) + self._stub_issues() + self._thin_issues() + self._crossfile_issues()
+            issues += naming_issues(self.spec, produced, self.inputs) + self._final_message_issues(produced) + self._stub_issues() + self._thin_issues() + self._crossfile_issues() + self._capacity_issues()
         except Exception as e:                            # a reviewer bug must never crash or block the run
             return [Issue("minor", "format", "critic", f"the review itself failed: {e!r}"[:200])]
         if self.extra is not None:
