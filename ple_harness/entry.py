@@ -25,7 +25,9 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .compare import RTOL_RESULTS, Comparison, basis_report, compare_tables
+from .compare import RTOL_RESULTS, Comparison, basis_report, compare_tables, drop_file_metadata, is_file_metadata
+from .equilibrium import equilibrium_issues
+from .tables import merge_rows
 from .config import Config
 from .critic import Critic, excerpt_around
 from .division import (DivisionResult, apply_unverified_policy, Repair, Tally, budgeted, complete_decisions, repair_message, run_checklist,
@@ -434,6 +436,12 @@ def register_report(remote: Remote, files: list[str]) -> tuple[list, list[str]]:
         if f["kind"] in fixes:
             sev, fix = fixes[f["kind"]]
             out_issues.append(Issue(sev, "citation", f["where"], f["text"], fix=fix))
+    miss = data.get("uncovered") or []
+    if miss:
+        out_issues.append(Issue("major", "coverage", "register",
+                                f"{len(miss)} 'shall'/'must' statements in the project documents have no register row",
+                                " | ".join(f"{u['document']}: {u['text'][:160]}" for u in miss[:20]),
+                                "read each and add a row for every one that is a requirement, citing its document and clause"))
     return out_issues, [f"{r['name']} {r['rows']} rows" for r in data.get("registers", [])]
 
 
@@ -779,6 +787,7 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
         if usable_engine:
             out.comparison = compare_tables(out.engine.inputs, out.engine.results, out.raw.inputs, out.raw.results)
             settle_file_facts(out.comparison, root, rels)
+            drop_file_metadata(out.comparison)
             log_input_mismatches(out.comparison, state, log)
         raw_grade = grade_side("raw", items=items, scripts=scripts, inputs=out.raw.inputs, results=out.raw.results,
                                root=root, state=state, timeout=cfg.verifier_timeout, read_source=remote.read, critic=critic)
@@ -815,7 +824,8 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
     # ---- final deterministic review of what is delivered
     safety_net()
     mirror.pull(files)
-    out.open_issues = [i.line() for i in Critic.blocking(critic.review())]
+    final_issues = critic.review() + equilibrium_issues(out.raw.results, root, rels)
+    out.open_issues = [i.line()[:500] for i in Critic.blocking(final_issues)]
     out.register_rows = list(_reg_cache.get("summary") or [])
     if raw_grade is not None:
         out.unverified = unverified_quantities(out.raw.results, out.engine.results if out.engine else [],
@@ -835,8 +845,11 @@ def _repair(remote, client, tools, cfg, instruction, brief, deliverables, files,
     eng = out.engine if out.engine is not None and out.engine.usable else None
     cmp_text = cmp.render(numbered=True) if cmp else "The engine division produced no usable answer: nothing to compare."
     grading = "\n".join(g.render() for g in (engine_grade, raw_grade) if g is not None)
-    user = repair_message(instruction, brief, deliverables, out.raw.inputs, out.raw.results,
-                          eng.inputs if eng else [], eng.results if eng else [], cmp_text, grading,
+    def judged(rows):                       # file counts and sizes are not for the judge
+        return [r for r in rows if not is_file_metadata(r)]
+
+    user = repair_message(instruction, brief, deliverables, judged(out.raw.inputs), judged(out.raw.results),
+                          judged(eng.inputs) if eng else [], judged(eng.results) if eng else [], cmp_text, grading,
                           input_diff_excerpts(cmp, remote.read))
     before = len(raw_grade.blocking())
     snapshot(root, rels, state / f"pre_repair{round_no}")
@@ -859,7 +872,10 @@ def _repair(remote, client, tools, cfg, instruction, brief, deliverables, files,
     debug_dump(log, f"repair round {round_no}", "decisions:\n" + "\n".join(json.dumps(d, default=str) for d in decisions)
                + "\nunjudged:\n" + "\n".join(out.unjudged))
     # the repaired answer is judged by the same code, verifiers included; if it is worse, the earlier files come back
-    rin, rres = rep.inputs or out.raw.inputs, rep.results or out.raw.results
+    def with_metadata(new, old):            # rows the judge never saw stay in the table
+        return merge_rows([r for r in old if is_file_metadata(r)], new) if new else old
+
+    rin, rres = with_metadata(rep.inputs, out.raw.inputs), with_metadata(rep.results, out.raw.results)
     # RAW may only change what a verdict approves: numbers that no "raw" verdict covers go back to what they were
     ap = build_approval(decisions, out.raw.inputs + out.raw.results, rin + rres, raw_grade.blocking())
     rtol = cmp.rtol_results if cmp is not None else RTOL_RESULTS
@@ -883,5 +899,6 @@ def _repair(remote, client, tools, cfg, instruction, brief, deliverables, files,
     if eng is not None:
         out.after = compare_tables(eng.inputs, eng.results, out.raw.inputs, out.raw.results)
         settle_file_facts(out.after, root, rels)
+        drop_file_metadata(out.after)
     mark_unsupported(after, out.raw.results, eng.results if eng else [], out.after)
     return after

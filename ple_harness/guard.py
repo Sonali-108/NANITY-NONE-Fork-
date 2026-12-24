@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .tables import Row, norm_name, row_key
+from .tables import Row, load_kind, norm_name, row_key
 
 GENERIC_LABELS = {"value", "values", "unit", "units", "total", "name", "item", "items", "quantity", "description", "note", "notes",
                   "check", "status", "result", "results", "basis", "id", "no", "remarks"}
@@ -305,6 +305,8 @@ def guard_rows(before: list[Row], after: list[Row], ap: Approval, rtol: float) -
     out, msgs = [], []
     for r in after:
         o = old.get(row_key(r)) or old.get(norm_name(r.quantity))
+        if o is not None and load_kind(o.unit) != load_kind(r.unit) and load_kind(o.unit) and load_kind(r.unit):
+            o = None
         if o is None or not (_is_num(o.value) and _is_num(r.value)) or _same(o.value, r.value, 1e-12):
             out.append(r)
             continue

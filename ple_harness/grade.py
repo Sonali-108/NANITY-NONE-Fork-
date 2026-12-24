@@ -21,6 +21,7 @@ from typing import Callable
 from .checks import CheckResult
 from .compare import Comparison
 from .critic import Critic, Issue, cited_value_issues
+from .equilibrium import equilibrium_issues
 from .engines import REGISTRY
 from .tables import Row, norm_name, results_json
 from .tester import normalise_checklist, parse_json_block, run_verifier
@@ -131,6 +132,7 @@ def grade_side(side: str, *, items: list[dict], scripts: dict[str, Path | None],
         g.issues += cited_value_issues(inputs, read_source)
     if critic is not None:
         g.issues += critic.review()
+    g.issues += equilibrium_issues(results, root, critic.deliverables if critic is not None else [])
     g.verifiers = run_verifiers(items, scripts, side, results, root, state, timeout)
     return g
 

@@ -412,6 +412,65 @@ def find_registers(path: Path) -> list[tuple[str, list[dict]]]:
 READ_ERRORS: list[str] = []
 
 
+# ------------------------------------------------------------------------------------------------ coverage sweep
+MANDATORY = re.compile(r"\b(?:shall|must)\b", re.I)
+SENTENCE_END = re.compile(r"\n[ \t]*\n|(?<=[.;])\s+(?=[A-Z0-9(\u2022])|\n(?=[ \t]*(?:[-*\u2022]|\(?[a-z0-9]{1,2}\)|\d+(?:\.\d+)+)[ \t])")
+MODAL_STOP = {"shall", "must", "not", "with", "that", "this", "all", "any", "are", "each", "from", "than"}
+
+
+def mandatory_sentences(text: str) -> list[str]:
+    out = []
+    for part in SENTENCE_END.split(text):
+        s = " ".join(part.split())
+        if MANDATORY.search(s) and 25 <= len(s) <= 600:
+            out.append(s)
+    return list(dict.fromkeys(out))
+
+
+def _tokens(s: str) -> set[str]:
+    return {w.rstrip("s") for w in words(s)} - MODAL_STOP
+
+
+def _row_covers(row: dict, sentence: str, toks: set[str]) -> bool:
+    have = _tokens(f"{row['requirement']} {row['value']} {row['resolution']}")
+    shared = toks & have
+    if len(shared) >= 2 and len(shared) / max(1, min(len(toks), len(have))) >= 0.4:
+        return True
+    x = value_number(row["value"])
+    return bool(shared) and x is not None and any(
+        float(n.replace(",", "")) == x for n in NUMBER_CELL.findall(sentence) if any(c.isdigit() for c in n))
+
+
+def uncovered_requirements(registers: list, sources: list[Source], deadline: float) -> tuple[list[dict], int]:
+    """"shall"/"must" sentences of the live documents that no register row covers, taken in turn from each document so that
+    one large standard does not fill the list. Returns (the sentences, how many documents were not read in time)."""
+    rows_of: dict[str, list[dict]] = {}
+    for _, rows in registers:
+        for r in rows:
+            cands = match_sources(r["document"], sources, deadline) if r["document"] else []
+            if cands:
+                rows_of.setdefault(cands[0][1].rel, []).append(r)
+    per_doc, unread = [], 0
+    for s in sorted(sources, key=lambda s: s.rel):
+        if time.time() > deadline:
+            unread += 1
+            continue
+        if s.superseded:
+            continue
+        miss = []
+        for sentence in mandatory_sentences(s.text):
+            toks = _tokens(sentence)
+            if not any(_row_covers(r, sentence, toks) for r in rows_of.get(s.rel, [])):
+                miss.append({"document": s.rel, "text": sentence})
+        if miss:
+            per_doc.append(miss)
+    out, i = [], 0
+    while any(i < len(m) for m in per_doc):
+        out += [m[i] for m in per_doc if i < len(m)]
+        i += 1
+    return out, unread
+
+
 # ------------------------------------------------------------------------------------------------ the audit
 def audit(root: Path, deliverables: list[Path], budget: float = BUDGET_SEC) -> dict:
     deadline = time.time() + budget
@@ -423,7 +482,8 @@ def audit(root: Path, deliverables: list[Path], budget: float = BUDGET_SEC) -> d
     if not registers:                                                   # nothing to audit: skip walking the data room
         return {"stats": {"rows": 0, "verified": 0, "doc_missing": 0, "clause_missing": 0, "superseded_live": 0,
                           "unverifiable": 0, "registers": 0, "sources_indexed": 0, "duplicate_row": 0, "incomplete_row": 0,
-                          "hidden_sheet": 0, "clause_coarse": 0, "clause_mismatch": 0, "value_missing": 0}, "findings": [], "registers": []}
+                          "hidden_sheet": 0, "clause_coarse": 0, "clause_mismatch": 0, "value_missing": 0}, "findings": [], "registers": [],
+                "uncovered": [], "unread_documents": 0}
     sources = [s for s in index_sources(root, exclude) if s.path.resolve().parent not in out_dirs]
     findings: list[dict] = []
     stats = {"rows": 0, "verified": 0, "doc_missing": 0, "clause_missing": 0, "superseded_live": 0, "unverifiable": 0}
@@ -499,7 +559,9 @@ def audit(root: Path, deliverables: list[Path], budget: float = BUDGET_SEC) -> d
                 stats["verified"] += 1
     stats["registers"] = len(registers)
     stats["sources_indexed"] = len(sources)
-    return {"stats": stats, "findings": findings, "registers": [{"name": n, "rows": len(r)} for n, r in registers]}
+    uncovered, unread = uncovered_requirements(registers, sources, deadline) if stats["rows"] else ([], 0)
+    return {"stats": stats, "findings": findings, "registers": [{"name": n, "rows": len(r)} for n, r in registers],
+            "uncovered": uncovered, "unread_documents": unread}
 
 
 def render(result: dict, limit: int = 40) -> str:
@@ -516,7 +578,14 @@ def render(result: dict, limit: int = 40) -> str:
             + (f"; {s['value_missing']} values not found in the document" if s.get("value_missing") else ""))
     lines = [f"- {f['where']}: {f['text']}" for f in result["findings"][:limit] if f["kind"] != "unverifiable"]
     more = len(result["findings"]) - limit
-    return head + ("\n" + "\n".join(lines) if lines else "") + (f"\n(+{more} more)" if more > 0 else "")
+    text = head + ("\n" + "\n".join(lines) if lines else "") + (f"\n(+{more} more)" if more > 0 else "")
+    miss = result.get("uncovered") or []
+    if miss:
+        text += f"\n{len(miss)} 'shall'/'must' statements in the documents have no register row:\n"
+        text += "\n".join(f"- {u['document']}: {u['text'][:200]}" for u in miss[:limit])
+    if result.get("unread_documents"):
+        text += f"\n{result['unread_documents']} documents were not swept (time limit)."
+    return text
 
 
 def main(argv: list[str] | None = None) -> int:

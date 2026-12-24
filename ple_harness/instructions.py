@@ -124,7 +124,9 @@ _TABLES = """When the step is finished, reply with ONLY one JSON object (no pros
 - id: when the brief lists the quantity under an id, copy that id (the name may then be the brief's label); leave it empty for a
   number the brief does not list. Never reuse an id for a different quantity.
 - Quantity names are short and plain and say what the number is ("design wind speed", "feeder current"). A quantity keeps
-  the same name wherever it appears. Use [] for a table the step did not produce. Never invent a source."""
+  the same name wherever it appears. Use [] for a table the step did not produce. Never invent a source.
+- A total weight or force (kips, kN) and the line load made from it (plf, kN/m) are two quantities: give them different
+  names ("... weight" / "... line load"), in tables and in deliverables, even where a code uses one symbol for both."""
 
 _ENGINES_ENGINE_DIVISION = """- engine_search returns calculators with WORKED EXAMPLES that show the exact input names and units: copy them. Use engine_call
   for every non-trivial calculation, unit conversion, table selection, margin and clearance instead of arithmetic in your head.

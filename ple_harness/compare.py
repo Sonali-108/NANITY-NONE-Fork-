@@ -24,7 +24,7 @@ from typing import Any
 
 from .engines import REGISTRY
 from .engines import call as engine_call
-from .tables import Row, norm_name
+from .tables import Row, load_kind, norm_name
 
 NAME_SIMILARITY = 0.6
 RTOL_INPUTS = float(os.environ.get("PLE_RTOL_INPUTS", "0.001"))     # inputs are read from files: they should be equal
@@ -102,6 +102,7 @@ class Comparison:
     only_engine: list[tuple[str, Row]] = field(default_factory=list)     # (table, row)
     only_raw: list[tuple[str, Row]] = field(default_factory=list)
     settled: list[str] = field(default_factory=list)                    # differences that code settled from the files themselves
+    metadata: list[tuple[str, Row]] = field(default_factory=list)       # file counts and sizes: never sent to the judge
 
     @property
     def unmatched_results(self) -> int:
@@ -323,6 +324,65 @@ def _where(r: Row) -> tuple[str, str]:
     return (os.path.basename(r.source_file).lower(), norm_name(r.location))
 
 
+def _kinds_clash(a: Row, b: Row) -> bool:
+    x, y = load_kind(a.unit), load_kind(b.unit)
+    return bool(x and y and x != y)
+
+
+def _same_number(a: Row, b: Row, rtol: float) -> bool:
+    """Evidence that two differently named rows are one quantity: the same non-trivial number, in convertible units, and
+    either a shared word, or a short symbol for one name ("V") with a real unit."""
+    (av, au), (bv, bu) = _num_unit(a), _num_unit(b)
+    if av is None or bv is None or av == 0 or (av.is_integer() and abs(av) < 10):
+        return False
+    conv = convert(bv, bu, au)
+    if conv is None or not close(av, conv, rtol):
+        return False
+    x, y = _core(a.quantity).split(), _core(b.quantity).split()
+    shared = set(x) & set(y)
+    symbol = any(len(w) == 1 and len(w[0]) <= 3 for w in (x, y))
+    return bool(shared) or (symbol and _physical(au) and _physical(bu))
+
+
+def _pair_values(left: list[Row], right: list[Row]) -> tuple[list[tuple[Row, Row]], list[Row], list[Row]]:
+    """Rows matching under another name: paired only when each has exactly one such partner."""
+    cl = {i: [j for j, r in enumerate(right) if _same_number(e, r, RTOL_INPUTS)] for i, e in enumerate(left)}
+    cr = {j: [i for i in cl if j in cl[i]] for j in range(len(right))}
+    # a name that several rows on the other side contain ("wind pressure") is ambiguous: an equal number does not settle it
+    tl, tr = [set(_core(e.quantity).split()) for e in left], [set(_core(r.quantity).split()) for r in right]
+    vague_l = {i for i, a in enumerate(tl) if sum(_part_of(a, b) for b in tr) > 1}
+    vague_r = {j for j, b in enumerate(tr) if sum(_part_of(a, b) for a in tl) > 1}
+    found = {i: js[0] for i, js in cl.items()
+             if len(js) == 1 and len(cr[js[0]]) == 1 and i not in vague_l and js[0] not in vague_r}
+    return ([(left[i], right[j]) for i, j in found.items()], [e for i, e in enumerate(left) if i not in found],
+            [r for j, r in enumerate(right) if j not in found.values()])
+
+
+_METADATA_UNITS = {"byte", "bytes", "kb", "mb", "gb", "kib", "mib", "file", "files"}
+_METADATA_NAME = re.compile(
+    r"\b(?:file|files) (?:size|count)\b|\bsize of (?:the )?(?:\w+ )?file\b|"
+    r"\b(?:number|count|no) of (?:files|worksheets|pages|tabs|entities|sheets(?! pil))\b|"
+    r"\b(?:file|sheet(?! pile)|worksheet|page|tab|entity|entities) count\b|\b(?:dxf|ifc|pdf|xlsx|csv|zip) (?:size|entities|entity)\b")
+
+
+def is_file_metadata(r: Row) -> bool:
+    return str(r.unit).strip().lower() in _METADATA_UNITS or bool(_METADATA_NAME.search(norm_name(r.quantity)))
+
+
+def drop_file_metadata(cmp: Comparison | None) -> None:
+    """Take file counts and sizes out of everything the judge is asked about."""
+    if cmp is None:
+        return
+    gone = [(t, e) for t, e, r in cmp.pairs if is_file_metadata(e) or is_file_metadata(r)]
+    gone += [(t, r) for t, r in cmp.only_engine + cmp.only_raw if is_file_metadata(r)]
+    names = {(t, r.quantity) for t, r in gone}
+    cmp.metadata += gone
+    cmp.pairs = [p for p in cmp.pairs if (p[0], p[1].quantity) not in names]
+    cmp.diffs = [d for d in cmp.diffs if (d.table, d.quantity) not in names]
+    cmp.only_engine = [(t, r) for t, r in cmp.only_engine if not is_file_metadata(r)]
+    cmp.only_raw = [(t, r) for t, r in cmp.only_raw if not is_file_metadata(r)]
+
+
 def pair_rows(engine: list[Row], raw: list[Row], by_location: bool) -> tuple[list[tuple[Row, Row]], list[Row], list[Row]]:
     left, right = list(engine), list(raw)
     pairs: list[tuple[Row, Row]] = []
@@ -330,7 +390,7 @@ def pair_rows(engine: list[Row], raw: list[Row], by_location: bool) -> tuple[lis
     def take(match) -> None:
         for e in list(left):
             for r in right:
-                if match(e, r):
+                if not _kinds_clash(e, r) and match(e, r):
                     pairs.append((e, r))
                     left.remove(e)
                     right.remove(r)
@@ -352,7 +412,7 @@ def pair_rows(engine: list[Row], raw: list[Row], by_location: bool) -> tuple[lis
     for s, i, j in scored:
         if s < NAME_SIMILARITY:
             break
-        if i in used_l or j in used_r:
+        if i in used_l or j in used_r or _kinds_clash(left[i], right[j]):
             continue
         if ties[("l", i, s)] > 1 or ties[("r", j, s)] > 1:
             continue
@@ -361,7 +421,8 @@ def pair_rows(engine: list[Row], raw: list[Row], by_location: bool) -> tuple[lis
         pairs.append((left[i], right[j]))
     rest_l, rest_r = [e for i, e in enumerate(left) if i not in used_l], [r for j, r in enumerate(right) if j not in used_r]
     more, rest_l, rest_r = _pair_parts(rest_l, rest_r)
-    return pairs + more, rest_l, rest_r
+    renamed, rest_l, rest_r = _pair_values(rest_l, rest_r)
+    return pairs + more + renamed, rest_l, rest_r
 
 
 def compare_tables(engine_inputs: list[Row], engine_results: list[Row], raw_inputs: list[Row],

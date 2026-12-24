@@ -11,7 +11,7 @@ only these saved values), and renders it back as compact text.
 from __future__ import annotations
 
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any
 
 from .tester import parse_json_block
@@ -97,12 +97,39 @@ def parse_step_reply(text: str) -> tuple[list[Row], list[Row], str]:
     return parse_rows(data.get("inputs")), parse_rows(data.get("results")), str(data.get("note", "")).strip()
 
 
+FORCE_UNITS = {"kip", "kips", "k", "lbf", "lb", "lbs", "kn", "n"}
+LINE_UNITS = {"plf", "klf", "lb/ft", "lbs/ft", "lbf/ft", "lb/lf", "lbf/lf", "kip/ft", "kips/ft", "k/ft", "kn/m", "n/m"}
+KIND_SUFFIX = {"force": " (total force)", "line": " (line load)"}
+
+
+def load_kind(unit: str) -> str:
+    """'force' or 'line' (force per length) for the two units a model most often files under one name, else ''."""
+    u = str(unit or "").strip().lower().rstrip(".")
+    return "force" if u in FORCE_UNITS else "line" if u in LINE_UNITS else ""
+
+
 def merge_rows(old: list[Row], new: list[Row]) -> list[Row]:
-    """Rows saved so far plus a step's rows; a later row for the same quantity replaces the earlier one."""
-    out = {row_key(r): r for r in old}
-    for r in new:
-        out[row_key(r)] = r
-    return list(out.values())
+    """Rows saved so far plus a step's rows; a later row for the same quantity replaces the earlier one.
+    A total force and a line load under one name are two quantities: both are kept, under different names."""
+    def base(r: Row) -> str:
+        name = r.quantity
+        for s in KIND_SUFFIX.values():
+            name = name.removesuffix(s)
+        return f"#{r.qid}" if r.qid else norm_name(name)
+
+    out: dict[str, dict[str, Row]] = {}
+    for r in [*old, *new]:
+        slot, kind = out.setdefault(base(r), {}), load_kind(r.unit)
+        if not kind or "" in slot:              # no unit either way: the same quantity, restated
+            slot.clear()
+        slot[kind] = r
+    rows = []
+    for slot in out.values():
+        for kind, r in slot.items():
+            if len(slot) > 1 and not r.quantity.endswith(KIND_SUFFIX[kind]):
+                r = replace(r, quantity=r.quantity + KIND_SUFFIX[kind])
+            rows.append(r)
+    return rows
 
 
 def _fmt(v: Any) -> str:
