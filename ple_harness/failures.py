@@ -91,6 +91,12 @@ GENERAL: list[Failure] = [
             "document and give the best supported value with its basis, never a stand-in.",
             ("placeholder", "dummy", "stub", "todo", "calculations", "report", "basis", "memo", "deliverable", "write", "document",
              "package", "complete")),
+    Failure("G-openings", "Openings left out when a wall is split into segments",
+            "List every opening on every wall from the drawings and the as-built record (doors, louvers, windows, penetrations, at "
+            "any sill height) before splitting the wall into piers or segments. Each opening interrupts the wall: no segment may run "
+            "through one. Check whether the task's template or method also wants the wall below or above a raised opening recorded, "
+            "then check per wall that segment and opening lengths add up to the wall length.",
+            ("wall", "walls", "pier", "piers", "opening", "openings", "louver", "door", "window", "segment", "shear", "as-built")),
     Failure("G-guessed", "Dimensions guessed instead of measured",
             "Never take a size from a quick look at raw text (counting lines, reading the first coordinates). Measure it from the "
             "files with a reader, then check two sources against each other (model, drawing, scan). When the task says the "
