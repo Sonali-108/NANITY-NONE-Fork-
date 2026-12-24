@@ -484,6 +484,14 @@ def push_helpers(remote: Remote) -> str:
     return HELPERS_NOTE
 
 
+def log_findings(log, stage: str, issues: list) -> None:
+    """One log line per blocking finding, and always a count, so a run's log shows which code checks fired."""
+    found = Critic.blocking(issues)
+    log(f"findings {stage}: {len(found)}")
+    for i in found[:40]:
+        log(f"finding {stage} [{i.category}] {i.line()}"[:400])
+
+
 def debug_dump(log, title: str, text: str, chunk: int = 15000) -> None:
     """DEBUG_TRACE=1: the comparison, verdicts and mismatches go to the evaluator log (the kit keeps it under agent/serve.log).
     The state folder is a temp dir inside the container and is gone when it stops; the deliverables folder must hold exactly
@@ -794,6 +802,7 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
         engine_grade = (grade_side("engine", items=items, scripts=scripts, inputs=out.engine.inputs,
                                    results=out.engine.results, root=empty_root(), state=state,
                                    timeout=cfg.verifier_timeout, read_source=remote.read) if usable_engine else None)
+        log_findings(log, "before repair", raw_grade.issues)
         mark_unsupported(raw_grade, out.raw.results, out.engine.results if out.engine else [], out.comparison)
         debug_dump(log, "comparison (before repair)", out.comparison.render(numbered=True) if out.comparison else "")
         if out.engine:      # which values are a real library gap, as opposed to lookups, counts and judgements
@@ -825,6 +834,7 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
     safety_net()
     mirror.pull(files)
     final_issues = critic.review() + equilibrium_issues(out.raw.results, root, rels)
+    log_findings(log, "final", final_issues)
     out.open_issues = [i.line()[:500] for i in Critic.blocking(final_issues)]
     out.register_rows = list(_reg_cache.get("summary") or [])
     if raw_grade is not None:

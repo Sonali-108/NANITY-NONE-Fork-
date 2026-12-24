@@ -92,3 +92,13 @@ def test_register_sweep_lists_uncovered_shall_statements(tmp_path: Path):
     result = audit(tmp_path, [out / "register.csv"])
     assert [u["text"] for u in result["uncovered"]] == ["1.2 Collectors must be designed for the overstrength load combinations."]
     assert "no register row" in render(result)
+
+
+def test_each_blocking_finding_is_logged_with_its_category():
+    from ple_harness.entry import log_findings
+    lines = []
+    log_findings(lines.append, "final", equilibrium_issues(walls(34, 34)))
+    assert lines[0] == "findings final: 1" and "[equilibrium]" in lines[1]
+    lines.clear()
+    log_findings(lines.append, "final", [])
+    assert lines == ["findings final: 0"]
