@@ -1,13 +1,17 @@
 """Wall force equilibrium, checked by code: in each load direction the wall line forces must add up to at least the base shear.
 
 Direct shears add up to V and torsional shears in the walls along the load cancel, so the sum of magnitudes can exceed V
-(torsion, enveloped eccentricities) but can never be less than it. Only a shortfall is reported. Reads the results table and
-spreadsheet/CSV tables with a wall column; anything it cannot read unambiguously is left alone.
+(torsion, enveloped eccentricities) but can never be less than it. Only a shortfall is reported. Reads the results table,
+spreadsheet/CSV tables with a wall column and JSON records (also inside a zip); anything it cannot read unambiguously is
+left alone, and when nothing at all could be compared that is logged.
 """
 from __future__ import annotations
 
 import csv
+import io
+import json
 import re
+import zipfile
 from pathlib import Path
 
 from .compare import convert
@@ -69,16 +73,136 @@ def _from_rows(rows: list[Row]) -> tuple[list, list]:
     return walls, shears
 
 
-def _grids(path: Path):
-    ext = path.suffix.lower()
+def _grids(name: str, data: bytes):
+    ext = Path(name).suffix.lower()
     if ext in (".xlsx", ".xlsm"):
         from openpyxl import load_workbook
-        wb = load_workbook(path, read_only=True, data_only=True)
+        wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
         for ws in wb.worksheets:
             yield ws.title, [list(r) for r in ws.iter_rows(values_only=True, max_row=2000)]
         wb.close()
     elif ext == ".csv":
-        yield path.stem, list(csv.reader(path.read_text("utf-8", "ignore").splitlines()))
+        yield Path(name).stem, list(csv.reader(data.decode("utf-8-sig", "ignore").splitlines()))
+
+
+def _files(name: str, data: bytes):
+    """(name, bytes) of a deliverable, or of each readable member when it is a zip."""
+    if Path(name).suffix.lower() != ".zip":
+        yield name, data
+        return
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        for m in z.namelist()[:200]:
+            if Path(m).suffix.lower() in (".json", ".xlsx", ".xlsm", ".csv"):
+                yield f"{name}/{m}", z.read(m)
+
+
+# ------------------------------------------------------------------ JSON records
+ASD_SEISMIC = 0.7                                  # allowable-stress wall forces against a strength-level base shear
+UNIT_SUFFIX = re.compile(r"(?:^| )(kips?|kn|lbf|lbs?)$")
+NAME_FIELDS = ("wall", "wall id", "wall line", "wall name", "side", "name", "id", "label", "element", "quantity")
+CASE_FIELDS = ("case", "load case", "lc")
+DIR_FIELDS = ("direction", "load direction", "loading", "dir")
+AXIS = {"x": "x", "y": "y", "ew": "x", "e w": "x", "east west": "x", "ns": "y", "n s": "y", "north south": "y"}
+NOT_BASE = re.compile(r"\b(unit|wall|per|level|story|storey|floor|roof|diaphragm|ratio|coefficient|weight|capacity)\b")
+
+
+def _walk(node, path=(), ctx=None, skip=frozenset()):
+    """(key path, number, context) for every number; the context is what the enclosing objects say about it."""
+    ctx = ctx or {"case": "", "dir": "", "unit": "", "names": ()}
+    if id(node) in skip:
+        return
+    if isinstance(node, dict):
+        ctx = dict(ctx)
+        for k, v in node.items():
+            key = norm_name(k)
+            if not isinstance(v, str):
+                continue
+            if key in CASE_FIELDS:
+                ctx["case"] = norm_name(v).replace("load case ", "").replace(" ", "")
+            elif key in DIR_FIELDS:
+                ctx["dir"] = AXIS.get(norm_name(v)) or _direction(norm_name(v))
+            elif key in ("unit", "units", "force unit"):
+                ctx["unit"] = v.strip()
+            elif key in NAME_FIELDS:
+                ctx["names"] = ctx["names"] + ((key, norm_name(v)),)
+        for k, v in node.items():
+            yield from _walk(v, path + (norm_name(k),), ctx, skip)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _walk(v, path, ctx, skip)
+    elif isinstance(node, (int, float)) and not isinstance(node, bool):
+        yield path, node, ctx
+
+
+def _loaded_pair(by_side: dict, direction: str) -> dict:
+    """One case states all four walls: keep the walls along its load (the others only carry torsion)."""
+    totals = {d: sum(v for s, v in by_side.items() if SIDES[s] == d) for d in ("x", "y")}
+    d = direction or max(totals, key=totals.get)
+    return {s: v for s, v in by_side.items() if SIDES[s] == d}
+
+
+def _case_tables(node, path=(), taken=None):
+    """(case, direction, {side: kips}) for objects keyed by wall side under a wall-force key."""
+    if isinstance(node, list):
+        for v in node:
+            yield from _case_tables(v, path, taken)
+        return
+    if not isinstance(node, dict):
+        return
+    sides = {SHORT.get(norm_name(k), norm_name(k)): v for k, v in node.items()}
+    sides = {s: v for s, v in sides.items() if s in SIDES and isinstance(v, (int, float)) and not isinstance(v, bool)}
+    names = [norm_name(p) for p in path]
+    at = next((i for i, p in enumerate(names) if re.search(r"\bwalls?\b", p) and FORCE.search(p.replace("walls", "wall"))
+               and not NOT_TOTAL.search(p)), None)
+    if len(sides) >= 2 and at is not None and len(path) > at + 1:
+        m = UNIT_SUFFIX.search(names[at])
+        kips = {s: _kips(v, {"kips": "kip", "lbs": "lbf"}.get(m.group(1), m.group(1))) if m else None for s, v in sides.items()}
+        if m and all(k is not None for k in kips.values()):
+            taken.add(id(node))
+            label = str(path[-1])
+            yield norm_name(label).replace(" ", ""), _direction(norm_name(label)), kips
+    for k, v in node.items():
+        yield from _case_tables(v, path + (k,), taken)
+
+
+def _from_json(where: str, doc) -> tuple[list, list]:
+    walls, shears, taken = [], [], set()
+    text = json.dumps(doc).lower()
+    scale = ASD_SEISMIC if re.search(r'"(design_?format|design_?method)": "asd', text) else 1.0
+    for case, direction, by_side in _case_tables(doc, (), taken):
+        for side, k in _loaded_pair(by_side, direction).items():
+            walls.append((case, SIDES[side], side, k, f"{side} wall force (case {case})"))
+    for path, value, ctx in _walk(doc, skip=taken):
+        parts = list(path)
+        m = next((m for p in reversed(parts) if (m := UNIT_SUFFIX.search(p))), None)
+        unit = m.group(1) if m else ctx["unit"]
+        k = _kips(value, {"kips": "kip", "lbs": "lbf"}.get(unit.lower(), unit))
+        if k is None:
+            continue
+        parts = [UNIT_SUFFIX.sub("", p).strip() for p in parts]
+        text = " ".join(p for p in parts if p)
+        case = ctx["case"] or _case(text)
+        direction = ctx["dir"] or next((AXIS[p] for p in reversed(parts) if p in AXIS), "") or _direction(text)
+        if (re.search(r"\bbase shear\b", text) or (parts[-1:] == ["v"] and "seismic" in text)) and not NOT_BASE.search(text):
+            shears.append((case, direction, k * scale))
+            continue
+        start = next((i for i, p in enumerate(parts) if re.search(r"\bwalls?\b", p)), None)
+        named = [v for key, v in ctx["names"] if key.startswith("wall") or key == "side"]
+        if start is None and not named:
+            if not any("wall" in v for _, v in ctx["names"]):
+                continue
+            start = len(parts)
+        scope = " ".join(parts[start:] if start is not None else parts[-1:])
+        if not FORCE.search(text.replace("walls", "wall")) or NOT_TOTAL.search(scope):
+            continue
+        labels = named or [v for _, v in ctx["names"]]
+        sides = {_side(v, True) for v in labels} | {SHORT.get(p, _side(p, False)) for p in parts[start or 0:]}
+        sides.discard("")
+        if len(sides) != 1:
+            continue
+        side = sides.pop()
+        walls.append((case, direction or SIDES[side], side, k, f"{side} wall force ({'.'.join(path)})"))
+    return walls, shears
 
 
 def _number(v):
@@ -92,10 +216,28 @@ def _number(v):
 
 def _from_grid(title: str, grid: list[list]) -> list:
     """Wall forces from a table with a 'wall' column and exactly one total force column that states its unit."""
-    walls, head = [], None
+    walls, head, wide = [], None, None
     for row in grid:
         cells = [str(c).strip() if c is not None else "" for c in row]
         names = [norm_name(c) for c in cells]
+        cols = {}
+        for i, c in enumerate(names):
+            m = re.fullmatch(r"([nsew]|north|south|east|west)(?: wall)? (kips?|kn|lbf?|lbs)", c)
+            if m:
+                cols[SHORT.get(m.group(1), m.group(1))] = (i, {"kips": "kip", "lbs": "lbf"}.get(m.group(2), m.group(2)))
+        ci = next((i for i, c in enumerate(names) if c in ("case", "load case", "lc")), None)
+        if len(cols) >= 2 and ci is not None and "wall" in norm_name(title):
+            wide = (ci, next((i for i, c in enumerate(names) if c in ("dir", "direction")), None), cols)
+            continue
+        if wide is not None:
+            ci, di, cols = wide
+            found = {s: _kips(_number(row[i]), u) for s, (i, u) in cols.items() if i < len(row)}
+            found = {s: k for s, k in found.items() if k is not None}
+            direction = AXIS.get(norm_name(cells[di])) or _direction(norm_name(cells[di])) if di is not None and di < len(cells) else ""
+            case = norm_name(cells[ci]).replace(" ", "") if ci < len(cells) else ""
+            if case and found:
+                walls += [(case, SIDES[s], s, k, f"{s} wall force ({title})") for s, k in _loaded_pair(found, direction).items()]
+            continue
         wall = next((i for i, c in enumerate(names) if c in ("wall", "wall line", "wall id", "wall name")), None)
         if wall is not None:
             forces = []
@@ -132,19 +274,27 @@ def _shear_for(shears: list, case: str, direction: str) -> float | None:
     return values[0] if max(values) - min(values) <= RTOL * max(values) else None
 
 
-def equilibrium_issues(results: list[Row], root: Path | None = None, deliverables: list[str] = ()) -> list[Issue]:
+def equilibrium_issues(results: list[Row], root: Path | None = None, deliverables: list[str] = (), log=None) -> list[Issue]:
     walls, shears = _from_rows(results)
-    sets = [("results table", walls)]
+    sets = [("results table", walls, shears)]
     for rel in deliverables:
         try:
-            found = []
-            for title, grid in _grids(Path(root) / rel):
-                found += _from_grid(title, grid)
-            sets.append((rel, found))
+            members = list(_files(rel, (Path(root) / rel).read_bytes()))
         except Exception:                      # an unreadable file is reported by the critic
             continue
-    out = []
-    for where, found in sets:
+        for name, data in members:
+            try:
+                found, own = [], []
+                if name.lower().endswith(".json"):
+                    found, own = _from_json(name, json.loads(data.decode("utf-8-sig")))
+                else:
+                    for title, grid in _grids(name, data):
+                        found += _from_grid(title, grid)
+                sets.append((name, found, own))
+            except Exception:
+                continue
+    out, compared = [], 0
+    for where, found, own in sets:
         groups: dict = {}
         for case, direction, side, k, label in found:
             g = groups.setdefault((case, direction), {})
@@ -152,8 +302,13 @@ def equilibrium_issues(results: list[Row], root: Path | None = None, deliverable
                 g[side] = (k, label)
         for (case, direction), g in sorted(groups.items()):
             v = _shear_for(shears, case, direction)
+            if v is None:                      # no base shear in the results table: the file's own
+                v = _shear_for(own, case, direction)
+            if "erect" in case and not any(c == case for c, _, _ in shears + own):
+                continue                       # an erection case has its own loads: only its own base shear applies
             if v is None or len(g) < 2:
                 continue
+            compared += 1
             total = sum(k for k, _ in g.values())
             if total >= v * (1 - RTOL):
                 continue
@@ -164,4 +319,6 @@ def equilibrium_issues(results: list[Row], root: Path | None = None, deliverable
                 f"{total:.4g} kip but the base shear is {v:.4g} kip", parts,
                 "every part of the base shear must reach the wall bases: check for a missing load (such as the walls' own "
                 "inertia) or a diaphragm-only force used in place of the base shear, then recompute the wall forces"))
+    if log is not None and not compared:
+        log("equilibrium: not checked (no wall forces and base shear that could be compared)")
     return out

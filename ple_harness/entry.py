@@ -408,7 +408,7 @@ def push_register_audit(remote: Remote) -> str:
     return register_note(remote.workdir)
 
 
-def register_report(remote: Remote, files: list[str]) -> tuple[list, list[str]]:
+def register_report(remote: Remote, files: list[str], log=None) -> tuple[list, list[str]]:
     """Run the citation audit in the container over the deliverables and re-parse every register in them.
     ([one Issue per row that cites a document that is not in the data room, a superseded document as live, a clause the
     document does not contain, a duplicate row or a hidden sheet], ["file:sheet N rows", ...]). ([], []) when there is no register."""
@@ -437,12 +437,44 @@ def register_report(remote: Remote, files: list[str]) -> tuple[list, list[str]]:
             sev, fix = fixes[f["kind"]]
             out_issues.append(Issue(sev, "citation", f["where"], f["text"], fix=fix))
     miss = data.get("uncovered") or []
+    if log is not None and data.get("registers"):
+        log(f"register coverage: {len(miss)} uncovered requirement statements")
     if miss:
         out_issues.append(Issue("major", "coverage", "register",
-                                f"{len(miss)} 'shall'/'must' statements in the project documents have no register row",
+                                f"{len(miss)} requirement statements in the documents have no register row",
                                 " | ".join(f"{u['document']}: {u['text'][:160]}" for u in miss[:20]),
                                 "read each and add a row for every one that is a requirement, citing its document and clause"))
     return out_issues, [f"{r['name']} {r['rows']} rows" for r in data.get("registers", [])]
+
+
+ALLOWED_PATH = "/tmp/ple_allowed_values.py"
+
+
+def push_allowed_values(remote: Remote) -> None:
+    try:
+        remote.write(ALLOWED_PATH, (Path(__file__).parent / "allowed_values.py").read_text(encoding="utf-8"))
+    except remote.fatal:
+        raise
+    except Exception:
+        pass                                    # the report then says "not checked"
+
+
+def allowed_issues(remote: Remote, files: list[str], log=None) -> list:
+    """Run the allowed-values check in the container, where the templates and catalogues are."""
+    from .critic import Issue
+    args = " ".join(f"--deliverable {shlex.quote(f)}" for f in files)
+    try:
+        code, out, _ = remote.exec(f"python3 {ALLOWED_PATH} --root {shlex.quote(remote.workdir)} {args}", timeout=120)
+        data = json.loads(out.strip().splitlines()[-1]) if code == 0 and out.strip() else None
+    except Exception:
+        data = None
+    if data is None:
+        if log is not None:
+            log("allowed values: not checked (the check did not run)")
+        return []
+    return [Issue("major", "allowed_value", f["where"], f"{f['field']} {f['value']!r} is not one of the values {f['source']} allows",
+                  "allowed include: " + ", ".join(f["allowed"]), "use one of the listed values exactly as written")
+            for f in data]
 
 
 def register_issues(remote: Remote, files: list[str]) -> list:
@@ -671,6 +703,7 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
     if helpers:
         env_note += "\n" + helpers
     audit_note = push_register_audit(remote)
+    push_allowed_values(remote)
     if audit_note:
         env_note += "\n" + audit_note
     engines_note = push_engines(remote)             # the engine division may script with them; RAW only when it is the sole worker
@@ -785,7 +818,8 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
         key = tuple((r, (root / r).stat().st_size, int((root / r).stat().st_mtime)) for r in rels if (root / r).exists())
         if _reg_cache.get("key") != key:                              # the audit walks the data room: only when a file changed
             _reg_cache["key"] = key
-            _reg_cache["issues"], _reg_cache["summary"] = register_report(remote, files)
+            _reg_cache["issues"], _reg_cache["summary"] = register_report(remote, files, log=log)
+            _reg_cache["issues"] = _reg_cache["issues"] + allowed_issues(remote, files, log=log)
         return _reg_cache["issues"]
 
     critic = Critic(root, instruction, rels, inputs=input_names, extra=register_extra)
@@ -833,7 +867,7 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
     # ---- final deterministic review of what is delivered
     safety_net()
     mirror.pull(files)
-    final_issues = critic.review() + equilibrium_issues(out.raw.results, root, rels)
+    final_issues = critic.review() + equilibrium_issues(out.raw.results, root, rels, log=log)
     log_findings(log, "final", final_issues)
     out.open_issues = [i.line()[:500] for i in Critic.blocking(final_issues)]
     out.register_rows = list(_reg_cache.get("summary") or [])

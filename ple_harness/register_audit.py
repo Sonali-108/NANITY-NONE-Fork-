@@ -413,7 +413,11 @@ READ_ERRORS: list[str] = []
 
 
 # ------------------------------------------------------------------------------------------------ coverage sweep
-MANDATORY = re.compile(r"\b(?:shall|must)\b", re.I)
+MANDATORY = re.compile(r"\b(?:shall|must|minimum|maximum|required|not\s+permitted|not\s+allowed|prohibited|do\s+not|may\s+not)\b", re.I)
+LIMIT_HEAD = re.compile(r"\b(?:min|max|minimum|maximum|limit|required|requirement|allowable|permitted)\b", re.I)
+# published codes and standards: swept after the project's own documents
+LIBRARY_DIR = {"standards", "codes", "library", "reference", "references", "manuals"}
+LIBRARY_NAME = re.compile(r"^(?:aci|aisc|aisi|asce|ashrae|asme|astm|aws|ibc|iec|ieee|iso|nds|nec|nfpa|sdpws|tms|ufc|ufgs)(?![a-z])", re.I)
 SENTENCE_END = re.compile(r"\n[ \t]*\n|(?<=[.;])\s+(?=[A-Z0-9(\u2022])|\n(?=[ \t]*(?:[-*\u2022]|\(?[a-z0-9]{1,2}\)|\d+(?:\.\d+)+)[ \t])")
 MODAL_STOP = {"shall", "must", "not", "with", "that", "this", "all", "any", "are", "each", "from", "than"}
 
@@ -424,7 +428,35 @@ def mandatory_sentences(text: str) -> list[str]:
         s = " ".join(part.split())
         if MANDATORY.search(s) and 25 <= len(s) <= 600:
             out.append(s)
-    return list(dict.fromkeys(out))
+    return list(dict.fromkeys(out + _table_requirements(text)))
+
+
+def _table_requirements(text: str) -> list[str]:
+    """Rows with a number in a markdown table whose header names a limit, as one "column: cell" statement each."""
+    out, head = [], None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("|"):
+            head = None
+            continue
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        if head is None:
+            head = cells
+        elif LIMIT_HEAD.search(" ".join(head)) and any(ch.isdigit() for c in cells for ch in c):
+            s = "; ".join(f"{h}: {c}" for h, c in zip(head, cells) if c)
+            if len(s) <= 600:
+                out.append(s)
+    return out
+
+
+CITATION_NUM = re.compile(r"\b(?:table|figure|fig\.?|eq(?:uation)?\.?|section|sec\.?|clause|article|chapter|appendix|item)\s*[A-Z]?\d[\w.\-()]*"
+                          r"|(?-i:\b[A-Z]{2,}[ \-]?[A-Z]?\d[\w.\-/]*)|^\s*\(?\d+(?:\.\d+)*[.)]?\s", re.I)
+
+
+def _stated_numbers(s: str) -> set[float]:
+    """The values a sentence states: section, table and standard numbers are not values."""
+    s = CITATION_NUM.sub(" ", s)
+    return {float(n.replace(",", "")) for n in re.findall(r"(?<![A-Za-z\d.])\d[\d,]*(?:\.\d+)?", s)}
 
 
 def _tokens(s: str) -> set[str]:
@@ -434,11 +466,21 @@ def _tokens(s: str) -> set[str]:
 def _row_covers(row: dict, sentence: str, toks: set[str]) -> bool:
     have = _tokens(f"{row['requirement']} {row['value']} {row['resolution']}")
     shared = toks & have
-    if len(shared) >= 2 and len(shared) / max(1, min(len(toks), len(have))) >= 0.4:
+    overlap = len(shared) >= 2 and len(shared) / max(1, min(len(toks), len(have))) >= 0.4
+    stated = _stated_numbers(sentence)
+    if stated:                                        # a sentence with a value is covered only by a row that carries it
+        return bool(shared) and bool(stated & {float(n.replace(",", "")) for n in re.findall(
+            r"\d[\d,]*(?:\.\d+)?", f"{row['value']} ; {row['requirement']} ; {row['resolution']}")})
+    if overlap:
         return True
     x = value_number(row["value"])
     return bool(shared) and x is not None and any(
         float(n.replace(",", "")) == x for n in NUMBER_CELL.findall(sentence) if any(c.isdigit() for c in n))
+
+
+def _is_library(s: Source) -> bool:
+    folders = {p.lower() for p in Path(s.rel).parts[:-1]}
+    return bool(folders & LIBRARY_DIR) or bool(LIBRARY_NAME.match(s.path.stem))
 
 
 def uncovered_requirements(registers: list, sources: list[Source], deadline: float) -> tuple[list[dict], int]:
@@ -450,8 +492,8 @@ def uncovered_requirements(registers: list, sources: list[Source], deadline: flo
             cands = match_sources(r["document"], sources, deadline) if r["document"] else []
             if cands:
                 rows_of.setdefault(cands[0][1].rel, []).append(r)
-    per_doc, unread = [], 0
-    for s in sorted(sources, key=lambda s: s.rel):
+    per_doc, unread = ([], []), 0               # project documents, then library standards
+    for s in sorted(sources, key=lambda s: (_is_library(s), s.rel)):
         if time.time() > deadline:
             unread += 1
             continue
@@ -463,11 +505,11 @@ def uncovered_requirements(registers: list, sources: list[Source], deadline: flo
             if not any(_row_covers(r, sentence, toks) for r in rows_of.get(s.rel, [])):
                 miss.append({"document": s.rel, "text": sentence})
         if miss:
-            per_doc.append(miss)
-    out, i = [], 0
-    while any(i < len(m) for m in per_doc):
-        out += [m[i] for m in per_doc if i < len(m)]
-        i += 1
+            per_doc[_is_library(s)].append(miss)
+    out = []
+    for group in per_doc:
+        for i in range(max(map(len, group), default=0)):
+            out += [m[i] for m in group if i < len(m)]
     return out, unread
 
 
@@ -581,8 +623,10 @@ def render(result: dict, limit: int = 40) -> str:
     text = head + ("\n" + "\n".join(lines) if lines else "") + (f"\n(+{more} more)" if more > 0 else "")
     miss = result.get("uncovered") or []
     if miss:
-        text += f"\n{len(miss)} 'shall'/'must' statements in the documents have no register row:\n"
+        text += f"\n{len(miss)} requirement statements in the documents have no register row:\n"
         text += "\n".join(f"- {u['document']}: {u['text'][:200]}" for u in miss[:limit])
+    else:
+        text += "\n0 uncovered requirement statements."
     if result.get("unread_documents"):
         text += f"\n{result['unread_documents']} documents were not swept (time limit)."
     return text

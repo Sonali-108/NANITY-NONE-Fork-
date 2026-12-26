@@ -681,6 +681,14 @@ class Critic:
                       "or report the row as failing. Never raise a capacity or lower a demand just to make it pass")
                 for ack, where, problem in found[:12]]
 
+    def _arithmetic_issues(self) -> list[Issue]:
+        """Governing checks and cost totals recomputed from the delivered tables."""
+        from .arithmetic import review
+        fixes = {"governing": "name the check with the highest demand/capacity ratio as governing, in every deliverable",
+                 "cost": "recompute the line and total from the quantities and rates, and update every file that states it"}
+        return [Issue("major", kind, where, problem, "", fixes[kind])
+                for kind, where, problem in review(self.workdir, self.deliverables)[:12]]
+
     REPORT_EXT = {"pdf", "md", "docx", "txt"}
 
     def _thin_issues(self) -> list[Issue]:
@@ -716,7 +724,7 @@ class Critic:
             reports = self.inspect()
             issues = [i for r in reports for i in r.issues]
             produced = self.produced_names(reports)
-            issues += naming_issues(self.spec, produced, self.inputs) + self._final_message_issues(produced) + self._stub_issues() + self._thin_issues() + self._crossfile_issues() + self._capacity_issues()
+            issues += naming_issues(self.spec, produced, self.inputs) + self._final_message_issues(produced) + self._stub_issues() + self._thin_issues() + self._crossfile_issues() + self._capacity_issues() + self._arithmetic_issues()
         except Exception as e:                            # a reviewer bug must never crash or block the run
             return [Issue("minor", "format", "critic", f"the review itself failed: {e!r}"[:200])]
         if self.extra is not None:
