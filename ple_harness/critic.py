@@ -618,7 +618,8 @@ class Critic:
 
     def __init__(self, workdir: str | Path, spec_text: str, deliverables: list[str],
                  final_message: Callable[[], str] | None = None, inputs: set[str] | None = None,
-                 extra: Callable[[], list["Issue"]] | None = None):
+                 extra: Callable[[], list["Issue"]] | None = None, log=None):
+        self.log = log
         self.extra = extra                          # reviewers that need the task container (the register citation audit)
         self.workdir, self.spec, self.deliverables = Path(workdir), spec_text, list(deliverables)
         self.inputs = {i.lower() for i in (inputs or set())}      # names of files the task provides (never deliverables)
@@ -687,7 +688,7 @@ class Critic:
         fixes = {"governing": "name the check with the highest demand/capacity ratio as governing, in every deliverable",
                  "cost": "recompute the line and total from the quantities and rates, and update every file that states it"}
         return [Issue("major", kind, where, problem, "", fixes[kind])
-                for kind, where, problem in review(self.workdir, self.deliverables)[:12]]
+                for kind, where, problem in review(self.workdir, self.deliverables, log=self.log)[:12]]
 
     REPORT_EXT = {"pdf", "md", "docx", "txt"}
 

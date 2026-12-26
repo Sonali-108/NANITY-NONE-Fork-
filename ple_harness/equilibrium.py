@@ -19,6 +19,7 @@ from .critic import Issue
 from .tables import Row, norm_name
 
 RTOL = 0.02
+OTHER_LOAD = 0.5      # a case under half of an unlabelled base shear carries some other load: not comparable
 SIDES = {"north": "x", "south": "x", "east": "y", "west": "y"}           # the load direction a wall on this side resists
 SHORT = {"n": "north", "s": "south", "e": "east", "w": "west"}
 FORCE = re.compile(r"\b(force|forces|shear|reaction)\b")
@@ -293,7 +294,7 @@ def equilibrium_issues(results: list[Row], root: Path | None = None, deliverable
                 sets.append((name, found, own))
             except Exception:
                 continue
-    out, compared = [], 0
+    out, compared, seen, skipped = [], 0, set(), set()
     for where, found, own in sets:
         groups: dict = {}
         for case, direction, side, k, label in found:
@@ -304,21 +305,32 @@ def equilibrium_issues(results: list[Row], root: Path | None = None, deliverable
             v = _shear_for(shears, case, direction)
             if v is None:                      # no base shear in the results table: the file's own
                 v = _shear_for(own, case, direction)
-            if "erect" in case and not any(c == case for c, _, _ in shears + own):
-                continue                       # an erection case has its own loads: only its own base shear applies
+            own_case = bool(case) and any(c == case for c, _, _ in shears + own)
+            if "erect" in case and not own_case:
+                skipped.add(case)              # an erection case has its own loads: only its own base shear applies
+                continue
             if v is None or len(g) < 2:
                 continue
-            compared += 1
             total = sum(k for k, _ in g.values())
-            if total >= v * (1 - RTOL):
+            if case and not own_case and total < v * OTHER_LOAD:
+                skipped.add(case)
                 continue
+            compared += 1
+            key = (case, direction, round(total, 1), round(v, 1))
+            if key in seen or total >= v * (1 - RTOL):     # the same file loose and inside the zip is one finding
+                continue
+            seen.add(key)
+            sure = own_case or not case                    # a base shear shared by several cases may not be this case's load
             parts = ", ".join(f"{label} = {k:.4g}" for k, label in g.values())
             out.append(Issue(
-                "major", "equilibrium", where,
+                "major" if sure else "minor", "equilibrium", where,
                 f"{'load case ' + case.upper() + ', ' if case else ''}{direction.upper()} loading: the wall forces add to "
                 f"{total:.4g} kip but the base shear is {v:.4g} kip", parts,
+                ("" if sure else "verify this first, the base shear is not stated for this case: ") +
                 "every part of the base shear must reach the wall bases: check for a missing load (such as the walls' own "
                 "inertia) or a diaphragm-only force used in place of the base shear, then recompute the wall forces"))
+    if log is not None and skipped:
+        log(f"equilibrium: not checked for cases {', '.join(sorted(skipped))} (no base shear for their load)")
     if log is not None and not compared:
         log("equilibrium: not checked (no wall forces and base shear that could be compared)")
     return out

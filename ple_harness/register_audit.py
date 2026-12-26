@@ -483,6 +483,9 @@ def _is_library(s: Source) -> bool:
     return bool(folders & LIBRARY_DIR) or bool(LIBRARY_NAME.match(s.path.stem))
 
 
+TASK_FILES = {"task", "instruction", "instructions", "readme"}
+
+
 def uncovered_requirements(registers: list, sources: list[Source], deadline: float) -> tuple[list[dict], int]:
     """"shall"/"must" sentences of the live documents that no register row covers, taken in turn from each document so that
     one large standard does not fill the list. Returns (the sentences, how many documents were not read in time)."""
@@ -497,8 +500,8 @@ def uncovered_requirements(registers: list, sources: list[Source], deadline: flo
         if time.time() > deadline:
             unread += 1
             continue
-        if s.superseded:
-            continue
+        if s.superseded or _is_library(s) or s.path.stem.lower() in TASK_FILES:
+            continue                      # standards are looked up when needed; the task text is not a source of rows
         miss = []
         for sentence in mandatory_sentences(s.text):
             toks = _tokens(sentence)

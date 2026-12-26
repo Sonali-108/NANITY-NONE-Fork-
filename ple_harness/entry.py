@@ -440,10 +440,10 @@ def register_report(remote: Remote, files: list[str], log=None) -> tuple[list, l
     if log is not None and data.get("registers"):
         log(f"register coverage: {len(miss)} uncovered requirement statements")
     if miss:
-        out_issues.append(Issue("major", "coverage", "register",
+        out_issues.append(Issue("minor", "coverage", "register",
                                 f"{len(miss)} requirement statements in the documents have no register row",
                                 " | ".join(f"{u['document']}: {u['text'][:160]}" for u in miss[:20]),
-                                "read each and add a row for every one that is a requirement, citing its document and clause"))
+                                "verify these: add a row only for one that is a real requirement, citing its document and clause"))
     return out_issues, [f"{r['name']} {r['rows']} rows" for r in data.get("registers", [])]
 
 
@@ -465,7 +465,10 @@ def allowed_issues(remote: Remote, files: list[str], log=None) -> list:
     args = " ".join(f"--deliverable {shlex.quote(f)}" for f in files)
     try:
         code, out, _ = remote.exec(f"python3 {ALLOWED_PATH} --root {shlex.quote(remote.workdir)} {args}", timeout=120)
-        data = json.loads(out.strip().splitlines()[-1]) if code == 0 and out.strip() else None
+        data = json.loads([x for x in out.splitlines() if x.startswith("[")][-1]) if code == 0 and out.strip() else None
+        for line in out.splitlines():
+            if log is not None and line.startswith("allowed values:"):
+                log(line)
     except Exception:
         data = None
     if data is None:
@@ -822,7 +825,7 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
             _reg_cache["issues"] = _reg_cache["issues"] + allowed_issues(remote, files, log=log)
         return _reg_cache["issues"]
 
-    critic = Critic(root, instruction, rels, inputs=input_names, extra=register_extra)
+    critic = Critic(root, instruction, rels, inputs=input_names, extra=register_extra, log=log)
     raw_grade: SideGrade | None = None
     if mode == "full":
         usable_engine = out.engine is not None and out.engine.usable

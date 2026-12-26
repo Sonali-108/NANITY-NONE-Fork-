@@ -92,7 +92,7 @@ def _one(head: list[str], rx: re.Pattern, skip: tuple = ()) -> int | None:
 
 
 # ------------------------------------------------------------------ governing check
-def _governing(records: list[tuple[str, dict]]) -> list[tuple[str, str]]:
+def _governing(records: list[tuple[str, dict]], seen: list) -> list[tuple[str, str]]:
     ratios: dict[str, dict[str, float]] = {}
     claims: list[tuple[str, str, str]] = []                 # where, element, claimed check
     for where, r in records:
@@ -119,6 +119,7 @@ def _governing(records: list[tuple[str, dict]]) -> list[tuple[str, str]]:
         match = [c for c in checks if c == said] or [c for c in checks if c in said or said in c]
         if len(checks) < 2 or len(match) != 1:
             continue
+        seen.append(where)
         top = max(checks, key=checks.get)
         if checks[top] > checks[match[0]] * (1 + RTOL):
             out.append((where, f"{element}: '{said}' (ratio {checks[match[0]]:.3g}) is stated as governing, but '{top}' has "
@@ -127,13 +128,14 @@ def _governing(records: list[tuple[str, dict]]) -> list[tuple[str, str]]:
 
 
 # ------------------------------------------------------------------ cost totals
-def _grid_costs(where: str, head: list[str], rows: list) -> list[tuple[str, str]]:
+def _grid_costs(where: str, head: list[str], rows: list, seen: list) -> list[tuple[str, str]]:
     q, r = _one(head, QTY), _one(head, RATE)
     if q is None or r is None:
         return []
     a = _one(head, AMOUNT, (q, r))
     if a is None or any(re.search(r"\b(factor|waste|markup|multiplier)\b", h) for h in head):
         return []
+    seen.append(where)
     out, items, extras, since = [], 0.0, 0.0, 0.0
     for n, row in rows:
         get = lambda i: row[i] if i < len(row) else None
@@ -157,7 +159,7 @@ def _grid_costs(where: str, head: list[str], rows: list) -> list[tuple[str, str]
     return out
 
 
-def _json_costs(where: str, doc) -> list[tuple[str, str]]:
+def _json_costs(where: str, doc, seen: list) -> list[tuple[str, str]]:
     out = []
     for path, node in _dict_lists(doc):
         for key, lines in node.items():
@@ -174,6 +176,7 @@ def _json_costs(where: str, doc) -> list[tuple[str, str]]:
                     ok = False
                     continue
                 total += qty * rate
+                seen.append(where)
                 amount = _num(values[a]) if a is not None else None
                 if amount is not None and _off(amount, qty * rate) and not any(re.search(r"factor|waste|markup", h) for h in names):
                     out.append((f"{where} {key} item {n}", f"{qty:g} x {rate:g} = {qty * rate:.2f}, not the stated {amount:.2f}"))
@@ -186,9 +189,11 @@ def _json_costs(where: str, doc) -> list[tuple[str, str]]:
     return out
 
 
-def review(workdir: Path, deliverables: list[str]) -> list[tuple[str, str, str]]:
+def review(workdir: Path, deliverables: list[str], log=None) -> list[tuple[str, str, str]]:
     """[(category, where, problem)]"""
     records, costs = [], []
+    priced: list = []
+    ruled: list = []
     for rel in deliverables:
         try:
             data = (Path(workdir) / rel).read_bytes()
@@ -197,9 +202,18 @@ def review(workdir: Path, deliverables: list[str]) -> list[tuple[str, str, str]]
         for where, grid, doc in _load(rel, data):
             if doc is not None:
                 records += [(where, d) for _, d in _dict_lists(doc)]
-                costs += _json_costs(where, doc)
+                costs += _json_costs(where, doc, priced)
                 continue
             for head, rows in _tables(grid):
                 records += [(where, {h: v for h, v in zip(head, row) if h}) for _, row in rows]
-                costs += _grid_costs(where, head, rows)
-    return [("governing", w, p) for w, p in _governing(records)] + [("cost", w, p) for w, p in costs]
+                costs += _grid_costs(where, head, rows, priced)
+    governing = _governing(records, ruled)
+    if log is not None:
+        for name, did in (("governing check", ruled), ("cost totals", priced)):
+            if not did:
+                log(f"{name}: not checked (no table or record in a recognised layout)")
+    found = [("governing", w, p) for w, p in governing] + [("cost", w, p) for w, p in costs]
+    unique: dict = {}
+    for kind, where, problem in found:                       # the same file loose and inside the zip is one finding
+        unique.setdefault((kind, problem), (kind, where, problem))
+    return list(unique.values())

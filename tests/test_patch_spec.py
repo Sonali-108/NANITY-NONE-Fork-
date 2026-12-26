@@ -85,12 +85,12 @@ def test_correct_costs_with_markups_pass(tmp_path):
 
 def test_case_keyed_wall_forces_judge_only_the_loaded_walls(tmp_path):
     good = {"S": 5, "N": 5, "W": 52, "E": 50}                  # Y loading: S/N carry torsion only
-    bad = {"S": 40, "N": 0, "W": 3, "E": 3}
+    bad = {"S": 60, "N": 0, "W": 3, "E": 3}
     record = {"seismic_basis": {"V_kips": 100, "W_kips": 900},
               "reported": {"wall_force_kips": {"C1": good, "C2": bad, "erection": {"N": 1, "S": 0}}}}
     (tmp_path / "design_record.json").write_text(json.dumps(record))
     [issue] = equilibrium_issues([], tmp_path, ["design_record.json"])
-    assert "C2" in issue.problem and "40 kip" in issue.problem
+    assert "C2" in issue.problem and "60 kip" in issue.problem
 
 
 def test_wide_wall_table(tmp_path):
@@ -108,3 +108,21 @@ def test_template_placeholder_ties_a_field_to_the_catalogue(tmp_path):
     assert [f["field"] for f in allowed_values.check(tmp_path, [out])] == ["sfrs"]
     out.write_text(json.dumps({"sfrs": "SYS-B"}))
     assert allowed_values.check(tmp_path, [out]) == []
+
+
+def test_other_load_cases_and_zip_copies_are_not_reported_twice_or_as_certain(tmp_path):
+    record = {"seismic_basis": {"V_kips": 300}, "reported": {"wall_force_kips": {
+        "S01": {"N": 106, "S": 102}, "S11": {"N": 32, "S": 35}}}}
+    (tmp_path / "design_record.json").write_text(json.dumps(record))
+    _zip(tmp_path / "s.zip", design_record__json=record)
+    lines = []
+    [issue] = equilibrium_issues([], tmp_path, ["design_record.json", "s.zip"], log=lines.append)
+    assert issue.severity == "minor" and "S01" in issue.problem
+    assert any("s11" in line for line in lines)
+
+
+def test_silent_arithmetic_checks_say_not_checked(tmp_path):
+    (tmp_path / "a.csv").write_text("x,y\n1,2\n")
+    lines = []
+    assert arithmetic.review(tmp_path, ["a.csv"], log=lines.append) == []
+    assert len(lines) == 2

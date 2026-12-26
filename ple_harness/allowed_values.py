@@ -122,6 +122,8 @@ def link_templates(path: Path, lists: dict) -> None:
             wanted = [f for f in lists if f == field(key)
                       or (words & {"key", "mark", "name"} and set(f.split()) <= words | set(field(key).split()))]
             if not wanted:
+                if words & {"key", "mark"}:
+                    print(f"allowed values: {key} not checked (no readable list for it)", file=sys.stderr)
                 continue
             best = max(wanted, key=lambda f: (len(f.split()), len(f)))
             allowed = dict(lists[best])
