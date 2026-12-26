@@ -126,3 +126,13 @@ def test_silent_arithmetic_checks_say_not_checked(tmp_path):
     lines = []
     assert arithmetic.review(tmp_path, ["a.csv"], log=lines.append) == []
     assert len(lines) == 2
+
+
+def test_advice_groups_unsure_findings_and_leaves_certain_ones_out():
+    from ple_harness.advice import advice_message
+    from ple_harness.critic import Issue
+    unsure = [Issue("minor", "equilibrium", "r.json", f"case {n} is short") for n in range(10)]
+    message = advice_message(unsure + [Issue("major", "cost", "c.csv", "total is wrong"), Issue("minor", "format", "z", "subfolder")])
+    assert message.count("\n1. ") == 1 and "\n2. " not in message and "6 more" in message
+    assert "total is wrong" not in message and "subfolder" not in message
+    assert advice_message([]) == ""

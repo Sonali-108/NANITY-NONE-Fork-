@@ -30,6 +30,7 @@ from .equilibrium import equilibrium_issues
 from .tables import merge_rows
 from .config import Config
 from .critic import Critic, excerpt_around
+from .advice import ADVICE_SYSTEM, advice_message
 from .division import (DivisionResult, apply_unverified_policy, Repair, Tally, budgeted, complete_decisions, repair_message, run_checklist,
                        run_division, run_repair)
 from .failures import render as render_failures
@@ -866,6 +867,26 @@ def solve_blocking(remote: Remote, cfg: Config, client: LLMClient, root: Path) -
             raw_grade, cur_cmp = new_grade, out.after
             if not progressed:
                 break
+
+    # ---- unsure findings: shown to the model once, never forced
+    left = usable_left()
+    if os.environ.get("PLE_ADVICE", "1") != "0" and out.raw.stop == "done" and (left is None or left > STOP_MARGIN_SEC + 120):
+        mirror.pull(files)
+        found = critic.review()
+        message = advice_message(found + equilibrium_issues(out.raw.results, root, rels))
+        if message:
+            log(f"advice: {message.count(chr(10))} lines shown to the model once")
+            snapshot(root, rels, state / "pre_advice")
+            try:
+                tally.add(run_step(client, repair_tools, ADVICE_SYSTEM, f"TASK\n\n{instruction}\n\n{message}",
+                                   cfg.effort_for("design"), max_turns=15, time_left=budgeted(usable_left, 0.5), trace=trace))
+            except LLMError as e:
+                log(f"advice turn stopped: {e}"[:300])
+            mirror.pull(files)
+            if len(Critic.blocking(critic.review())) > len(Critic.blocking(found)):
+                restore(root, rels, state / "pre_advice")
+                mirror.push(files)
+                log("advice turn made the files worse: restored")
 
     # ---- final deterministic review of what is delivered
     safety_net()

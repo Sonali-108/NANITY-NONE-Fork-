@@ -21,6 +21,7 @@ from pathlib import Path
 
 LIST_KEYS = {"enum", "allowed", "allowed values", "permitted values", "valid values"}
 TOO_GENERIC = {"", "name", "id", "type", "description", "status", "value", "unit", "note", "notes", "item", "source"}
+UNREAD: set = set()               # template fields whose list could not be read
 MAX_FILES = 3000
 MAX_BYTES = 20_000_000
 
@@ -123,7 +124,7 @@ def link_templates(path: Path, lists: dict) -> None:
                       or (words & {"key", "mark", "name"} and set(f.split()) <= words | set(field(key).split()))]
             if not wanted:
                 if words & {"key", "mark"}:
-                    print(f"allowed values: {key} not checked (no readable list for it)", file=sys.stderr)
+                    UNREAD.add(key)
                 continue
             best = max(wanted, key=lambda f: (len(f.split()), len(f)))
             allowed = dict(lists[best])
@@ -154,6 +155,7 @@ def used_in(name: str, data: bytes, depth: int = 0):
 
 
 def check(root: Path, deliverables: list[Path]) -> list[dict]:
+    UNREAD.clear()
     skip = {d.resolve() for d in deliverables}
     out_dirs = {d.resolve().parent for d in deliverables} - {root.resolve()}
     lists: dict = {}
@@ -179,6 +181,8 @@ def check(root: Path, deliverables: list[Path]) -> list[dict]:
             link_templates(p, lists)
         except Exception:
             continue
+    for key in sorted(UNREAD):
+        print(f"allowed values: {key} not checked (no readable list for it)", file=sys.stderr)
     found = {}
     for d in deliverables:
         try:
